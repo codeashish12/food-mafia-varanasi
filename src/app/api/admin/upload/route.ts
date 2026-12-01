@@ -65,11 +65,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ imageUrl: publicUrlData.publicUrl });
     }
 
-    const uploadDir = path.join(process.cwd(), "public", "uploads");
-    await fs.mkdir(uploadDir, { recursive: true });
-    await fs.writeFile(path.join(uploadDir, fileName), bytes);
-
-    return NextResponse.json({ imageUrl: `/uploads/${fileName}` });
+    try {
+      const uploadDir = path.join(process.cwd(), "public", "uploads");
+      await fs.mkdir(uploadDir, { recursive: true });
+      await fs.writeFile(path.join(uploadDir, fileName), bytes);
+      return NextResponse.json({ imageUrl: `/uploads/${fileName}` });
+    } catch {
+      return NextResponse.json(
+        {
+          error:
+            "Serverless filesystem is read-only. Configure Supabase Storage environment variables or paste a direct image URL.",
+        },
+        { status: 400 }
+      );
+    }
   } catch (error) {
     console.error("POST /api/admin/upload failed:", error);
     return NextResponse.json(

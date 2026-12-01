@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import fs from "fs/promises";
+import os from "os";
 import path from "path";
 import { cookies } from "next/headers";
 import {
@@ -9,7 +10,12 @@ import {
 import { getLocalAdminRecord, setLocalAdminRecord } from "@/lib/data-store";
 
 const SESSION_COOKIE_NAME = "fm_admin_session";
-const SECRET_FILE_PATH = path.join(process.cwd(), ".data", ".session_secret");
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+const SECRET_FILE_PATH = IS_SERVERLESS
+  ? path.join(os.tmpdir(), "food-mafia-data", ".session_secret")
+  : path.join(process.cwd(), ".data", ".session_secret");
 
 export interface AdminIdentity {
   email: string;

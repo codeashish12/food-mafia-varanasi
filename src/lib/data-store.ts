@@ -1,4 +1,5 @@
 import fs from "fs/promises";
+import os from "os";
 import path from "path";
 import {
   GalleryItem,
@@ -19,15 +20,28 @@ import {
   isSupabaseAdminConfigured,
 } from "@/lib/supabase/admin";
 
-const DATA_DIR = path.join(process.cwd(), ".data");
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+const DATA_DIR = IS_SERVERLESS
+  ? path.join(os.tmpdir(), "food-mafia-data")
+  : path.join(process.cwd(), ".data");
 const STORE_PATH = path.join(DATA_DIR, "store.json");
 
+const globalForStore = globalThis as unknown as {
+  __foodMafiaMemoryStore?: StoreSnapshot;
+};
+
 async function ensureLocalStore(): Promise<StoreSnapshot> {
-  await fs.mkdir(DATA_DIR, { recursive: true });
+  if (globalForStore.__foodMafiaMemoryStore && IS_SERVERLESS) {
+    return globalForStore.__foodMafiaMemoryStore;
+  }
+
   try {
+    await fs.mkdir(DATA_DIR, { recursive: true });
     const raw = await fs.readFile(STORE_PATH, "utf-8");
     const parsed = JSON.parse(raw) as StoreSnapshot;
-    return {
+    const merged: StoreSnapshot = {
       ...INITIAL_SEED_DATA,
       ...parsed,
       settings: {
@@ -35,19 +49,29 @@ async function ensureLocalStore(): Promise<StoreSnapshot> {
         ...(parsed.settings ?? {}),
       },
     };
+    globalForStore.__foodMafiaMemoryStore = merged;
+    return merged;
   } catch {
-    await fs.writeFile(
-      STORE_PATH,
-      JSON.stringify(INITIAL_SEED_DATA, null, 2),
-      "utf-8"
-    );
-    return structuredClone(INITIAL_SEED_DATA);
+    const fresh = structuredClone(INITIAL_SEED_DATA);
+    globalForStore.__foodMafiaMemoryStore = fresh;
+    try {
+      await fs.mkdir(DATA_DIR, { recursive: true });
+      await fs.writeFile(STORE_PATH, JSON.stringify(fresh, null, 2), "utf-8");
+    } catch {
+      // Read-only filesystem fallback: keep in-memory store safely
+    }
+    return fresh;
   }
 }
 
 async function saveLocalStore(snapshot: StoreSnapshot): Promise<void> {
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  await fs.writeFile(STORE_PATH, JSON.stringify(snapshot, null, 2), "utf-8");
+  globalForStore.__foodMafiaMemoryStore = snapshot;
+  try {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.writeFile(STORE_PATH, JSON.stringify(snapshot, null, 2), "utf-8");
+  } catch {
+    // Read-only filesystem fallback: memory store remains updated
+  }
 }
 
 function mapSettingsRow(row: Record<string, unknown>): RestaurantSettings {
@@ -135,69 +159,73 @@ export async function getPublicBootstrapData(): Promise<{
   gallery: GalleryItem[];
 }> {
   if (isSupabaseAdminConfigured()) {
-    const supabase = createSupabaseAdminClient()!;
-    const [settingsRes, catsRes, itemsRes, reviewsRes, galleryRes] =
-      await Promise.all([
-        supabase
-          .from("restaurant_settings")
-          .select("*")
-          .eq("id", "default")
-          .maybeSingle(),
-        supabase
-          .from("menu_categories")
-          .select("*")
-          .eq("is_active", true)
-          .order("sort_order"),
-        supabase.from("menu_items").select("*").order("sort_order"),
-        supabase
-          .from("reviews")
-          .select("*")
-          .eq("status", "approved")
-          .order("created_at", { ascending: false }),
-        supabase.from("gallery_items").select("*").order("sort_order"),
-      ]);
+    try {
+      const supabase = createSupabaseAdminClient()!;
+      const [settingsRes, catsRes, itemsRes, reviewsRes, galleryRes] =
+        await Promise.all([
+          supabase
+            .from("restaurant_settings")
+            .select("*")
+            .eq("id", "default")
+            .maybeSingle(),
+          supabase
+            .from("menu_categories")
+            .select("*")
+            .eq("is_active", true)
+            .order("sort_order"),
+          supabase.from("menu_items").select("*").order("sort_order"),
+          supabase
+            .from("reviews")
+            .select("*")
+            .eq("status", "approved")
+            .order("created_at", { ascending: false }),
+          supabase.from("gallery_items").select("*").order("sort_order"),
+        ]);
 
-    const settings = settingsRes.data
-      ? mapSettingsRow(settingsRes.data)
-      : INITIAL_SEED_DATA.settings;
-    const categories =
-      catsRes.data && catsRes.data.length > 0
-        ? catsRes.data.map(mapCategoryRow)
-        : INITIAL_SEED_DATA.categories;
-    const rawItems =
-      itemsRes.data && itemsRes.data.length > 0
-        ? itemsRes.data.map(mapMenuItemRow)
-        : INITIAL_SEED_DATA.menuItems;
-    const menuItems = settings.showDemoMenu
-      ? rawItems
-      : rawItems.filter((item) => item.isVerified && !item.isDemo);
+      const settings = settingsRes.data
+        ? mapSettingsRow(settingsRes.data)
+        : INITIAL_SEED_DATA.settings;
+      const categories =
+        catsRes.data && catsRes.data.length > 0
+          ? catsRes.data.map(mapCategoryRow)
+          : INITIAL_SEED_DATA.categories;
+      const rawItems =
+        itemsRes.data && itemsRes.data.length > 0
+          ? itemsRes.data.map(mapMenuItemRow)
+          : INITIAL_SEED_DATA.menuItems;
+      const menuItems = settings.showDemoMenu
+        ? rawItems
+        : rawItems.filter((item) => item.isVerified && !item.isDemo);
 
-    const reviews: ReviewRecord[] = (reviewsRes.data ?? []).map((r) => ({
-      id: String(r.id),
-      reviewerName: String(r.reviewer_name),
-      rating: Number(r.rating),
-      comment: String(r.comment),
-      visitType: String(r.visit_type ?? "Dine-in"),
-      status: r.status as ReviewStatus,
-      managementResponse: String(r.management_response ?? ""),
-      respondedAt: r.responded_at ? String(r.responded_at) : undefined,
-      createdAt: String(r.created_at),
-    }));
+      const reviews: ReviewRecord[] = (reviewsRes.data ?? []).map((r) => ({
+        id: String(r.id),
+        reviewerName: String(r.reviewer_name),
+        rating: Number(r.rating),
+        comment: String(r.comment),
+        visitType: String(r.visit_type ?? "Dine-in"),
+        status: r.status as ReviewStatus,
+        managementResponse: String(r.management_response ?? ""),
+        respondedAt: r.responded_at ? String(r.responded_at) : undefined,
+        createdAt: String(r.created_at),
+      }));
 
-    const gallery: GalleryItem[] =
-      galleryRes.data && galleryRes.data.length > 0
-        ? galleryRes.data.map((g) => ({
-            id: String(g.id),
-            title: String(g.title),
-            category: g.category as GalleryItem["category"],
-            imageUrl: String(g.image_url),
-            altText: String(g.alt_text),
-            isPlaceholder: Boolean(g.is_placeholder),
-            sortOrder: Number(g.sort_order ?? 0),
-          }))
-        : INITIAL_SEED_DATA.gallery;
+      const gallery: GalleryItem[] =
+        galleryRes.data && galleryRes.data.length > 0
+          ? galleryRes.data.map((g) => ({
+              id: String(g.id),
+              title: String(g.title),
+              category: g.category as GalleryItem["category"],
+              imageUrl: String(g.image_url),
+              altText: String(g.alt_text),
+              isPlaceholder: Boolean(g.is_placeholder),
+              sortOrder: Number(g.sort_order ?? 0),
+            }))
+          : INITIAL_SEED_DATA.gallery;
 
-    return { settings, categories, menuItems, reviews, gallery };
+      return { settings, categories, menuItems, reviews, gallery };
+    } catch (err) {
+      console.error("Supabase read failed, falling back to local store:", err);
+    }
   }
 
   const store = await ensureLocalStore();
@@ -216,13 +244,17 @@ export async function getPublicBootstrapData(): Promise<{
 
 export async function getRestaurantSettings(): Promise<RestaurantSettings> {
   if (isSupabaseAdminConfigured()) {
-    const supabase = createSupabaseAdminClient()!;
-    const { data } = await supabase
-      .from("restaurant_settings")
-      .select("*")
-      .eq("id", "default")
-      .maybeSingle();
-    return data ? mapSettingsRow(data) : INITIAL_SEED_DATA.settings;
+    try {
+      const supabase = createSupabaseAdminClient()!;
+      const { data } = await supabase
+        .from("restaurant_settings")
+        .select("*")
+        .eq("id", "default")
+        .maybeSingle();
+      return data ? mapSettingsRow(data) : INITIAL_SEED_DATA.settings;
+    } catch (err) {
+      console.error("Supabase settings read failed, using fallback:", err);
+    }
   }
   const store = await ensureLocalStore();
   return store.settings;
