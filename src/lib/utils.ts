@@ -1,0 +1,110 @@
+import { clsx, type ClassValue } from "clsx";
+import { twMerge } from "tailwind-merge";
+import { CartItem, OrderType, RestaurantSettings } from "@/types/restaurant";
+
+export function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs));
+}
+
+export function formatInr(amount: number): string {
+  return new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 0,
+  }).format(amount);
+}
+
+export function formatTime12h(hhmm: string): string {
+  if (!hhmm || !/^\d{2}:\d{2}$/.test(hhmm)) return hhmm;
+  const [hStr, mStr] = hhmm.split(":");
+  const h = Number(hStr);
+  const suffix = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${mStr} ${suffix}`;
+}
+
+export function generateShortCode(prefix: string): string {
+  const randomPart = Math.random().toString(36).substring(2, 6).toUpperCase();
+  const timePart = Date.now().toString(36).slice(-3).toUpperCase();
+  return `${prefix}-${timePart}${randomPart}`;
+}
+
+export function buildWhatsAppOrderMessage(params: {
+  items: CartItem[];
+  subtotalInr: number;
+  taxInr: number;
+  deliveryFeeInr: number;
+  totalInr: number;
+  orderType: OrderType;
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress?: string;
+  specialInstructions?: string;
+  settings: RestaurantSettings;
+}): string {
+  const {
+    items,
+    subtotalInr,
+    taxInr,
+    deliveryFeeInr,
+    totalInr,
+    orderType,
+    customerName,
+    customerPhone,
+    deliveryAddress,
+    specialInstructions,
+    settings,
+  } = params;
+
+  const itemLines = items.map((item, idx) => {
+    const optionsLabel =
+      item.selectedOptions.length > 0
+        ? ` (${item.selectedOptions.map((o) => o.label).join(", ")})`
+        : "";
+    const unitTotal =
+      item.priceInr +
+      item.selectedOptions.reduce((sum, opt) => sum + opt.priceDeltaInr, 0);
+    const demoNote = item.isDemo ? " [Sample Price]" : "";
+    const noteLine = item.specialInstructions
+      ? `\n   Note: ${item.specialInstructions}`
+      : "";
+    return `${idx + 1}. ${item.name}${optionsLabel} × ${item.quantity} — ${formatInr(
+      unitTotal * item.quantity
+    )}${demoNote}${noteLine}`;
+  });
+
+  const chargesLines: string[] = [`Subtotal: ${formatInr(subtotalInr)}`];
+  if (settings.taxesVerified && taxInr > 0) {
+    chargesLines.push(`Taxes (${settings.taxRatePercent}%): ${formatInr(taxInr)}`);
+  }
+  if (orderType === "delivery" && settings.deliveryFeeVerified && deliveryFeeInr > 0) {
+    chargesLines.push(`Delivery Charge: ${formatInr(deliveryFeeInr)}`);
+  }
+  if (settings.taxesVerified || (orderType === "delivery" && settings.deliveryFeeVerified)) {
+    chargesLines.push(`Estimated Total: ${formatInr(totalInr)}`);
+  }
+
+  return [
+    "Hello Food Mafia!",
+    "",
+    "I would like to place an order request.",
+    "",
+    "Order Details:",
+    ...itemLines,
+    "",
+    ...chargesLines,
+    `Order Type: ${orderType === "delivery" ? "No-contact Delivery" : "Takeaway / Drive-through"}`,
+    `Customer Name: ${customerName}`,
+    `Contact Number: ${customerPhone}`,
+    orderType === "delivery"
+      ? `Delivery Address: ${deliveryAddress || "Not provided"}`
+      : null,
+    specialInstructions
+      ? `Special Instructions: ${specialInstructions}`
+      : null,
+    "",
+    "Please confirm availability and the final amount.",
+  ]
+    .filter((line): line is string => line !== null)
+    .join("\n");
+}
