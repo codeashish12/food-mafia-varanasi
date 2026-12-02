@@ -10,31 +10,28 @@ npm run dev
 
 Open `http://localhost:3000`.
 
-### First-Run Admin Portal (Local Preview Mode)
-When Supabase environment variables are left blank, the application runs with a local `.data/store.json` datastore seeded with clearly labelled **Sample / Demo Menu Items** and Food Mafia's verified business facts.
-1. Visit `http://localhost:3000/admin/login`.
-2. Create your owner email & password on the first-run setup screen (or configure `ADMIN_BOOTSTRAP_EMAIL` and `ADMIN_BOOTSTRAP_PASSWORD` in `.env.local`).
-3. Confirm verified menu items, prices, opening hours, WhatsApp availability (`+91 6387318802`), Instagram, and Swiggy links from the **Settings** tab before going live.
+### First-Run Admin, Kitchen & Rider Access (Local Preview Mode)
+When Supabase environment variables are left blank, the application uses a local `.data/store.json` store (or `os.tmpdir()` + memory fallback on serverless hosts like Vercel) seeded with clearly labelled **Sample / Demo Menu Items** and Food Mafia's verified business facts.
+
+1. **Admin Dashboard (`/admin/login` → `/admin`)**: Create your owner email & password on first visit (or configure `ADMIN_BOOTSTRAP_EMAIL` and `ADMIN_BOOTSTRAP_PASSWORD` in `.env.local`).
+2. **Kitchen Display System (`/kitchen`)**: Shares staff authentication (`owner`, `manager`, or `kitchen` role) and isolates kitchen staff from financial/customer billing data.
+3. **Delivery Rider Panel (`/rider`)**: Add riders with a 10-digit mobile number and 4+ digit access PIN under **Admin → Delivery & Riders**, then log in at `/rider`.
+4. **QR Table Ordering (`/table/[tableNumber]?token=...`)**: Generate and print scannable table QR codes under **Admin → QR & Coupons**.
 
 ---
 
 ## 2. Production Supabase Setup (PostgreSQL, Auth & Storage)
 
-1. Create a new project on [Supabase](https://supabase.com).
-2. Open the **SQL Editor** and run [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql).
-   This creates:
-   - `admin_profiles` (Owner/Manager RBAC)
-   - `restaurant_settings`
-   - `menu_categories` & `menu_items`
-   - `orders`, `reservations`, `reviews`, `gallery_items`
-   - Row-Level Security (RLS) policies on all tables
-   - Public storage bucket `food-mafia-media` with admin-only upload/delete policies.
-3. Create your admin user in **Authentication → Users**, then insert their UUID into `public.admin_profiles`:
+1. Create a project on [Supabase](https://supabase.com).
+2. Run both SQL migrations in order inside the **SQL Editor**:
+   - [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql)
+   - [`supabase/migrations/002_full_platform_upgrade.sql`](supabase/migrations/002_full_platform_upgrade.sql)
+3. Create your admin/kitchen user(s) in **Authentication → Users**, then insert their UUID into `public.admin_profiles` with role `'owner'`, `'manager'`, or `'kitchen'`:
    ```sql
    insert into public.admin_profiles (id, email, full_name, role)
    values ('<AUTH_USER_UUID>', 'owner@yourdomain.com', 'Food Mafia Owner', 'owner');
    ```
-4. Add environment variables to `.env.local` (or Vercel/hosting dashboard):
+4. Configure environment variables in `.env.local` (or Vercel Project Settings):
    ```env
    NEXT_PUBLIC_SITE_URL=https://your-domain.com
    NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
@@ -45,17 +42,17 @@ When Supabase environment variables are left blank, the application runs with a 
 
 ---
 
-## 3. Production Build & Deployment (Vercel)
+## 3. Payment Gateway & Future Integrations Status
+
+- **Online Payment (Razorpay):** Intentionally **disabled** at this stage. `src/lib/payments/provider.ts` provides the `PaymentProviderInterface` and `razorpayFutureProvider` stub; `orders.payment_status` is stored independently (`unpaid`, `cod_pending`, `test_unpaid`, `paid`, `refunded`). Unpaid orders are never marked paid.
+- **WhatsApp Business Cloud API & Automated Hooks:** Event bus (`src/lib/integrations/automation.ts`) logs structured events (`order.placed`, `order.status_changed`, `catering.enquiry_received`, etc.) ready for future Meta WhatsApp Cloud API, PDF invoice dispatch, and live rider GPS integration without requiring paid credentials today.
+
+---
+
+## 4. Production Verification & Deployment
 
 ```bash
 npm run typecheck
 npm run lint
 npm run build
 ```
-
-Deploy directly to Vercel and configure the environment variables from `.env.example`.
-Before launch:
-- Confirm all dishes & exact ₹ prices in **Admin → Menu**.
-- Switch **Demo Menu Preview** off (`Switch to Verified-Only Live Mode`) so only confirmed items & prices appear on the live storefront.
-- Upload authentic food & interior photography via **Admin → Menu**.
-- Verify operating hours, WhatsApp confirmation (`+91 6387318802`), Instagram, Swiggy, and Google Review links in **Admin → Settings**.

@@ -10,8 +10,11 @@ import {
 } from "@/types/restaurant";
 import { Hero3DStory } from "@/components/sections/Hero3DStory";
 import { BrandStrip } from "@/components/sections/BrandStrip";
+import { MoodSelectorSection } from "@/components/sections/MoodSelectorSection";
 import { MafiaFavourites } from "@/components/sections/MafiaFavourites";
 import { DigitalMenuSection } from "@/components/sections/DigitalMenuSection";
+import { MealBuilderSection } from "@/components/sections/MealBuilderSection";
+import { ComboBuilderSection } from "@/components/sections/ComboBuilderSection";
 import { AboutSection } from "@/components/sections/AboutSection";
 import { GallerySection } from "@/components/sections/GallerySection";
 import { ReviewsSection } from "@/components/sections/ReviewsSection";
@@ -29,6 +32,11 @@ interface HomeExperienceProps {
   menuItems: MenuItem[];
   reviews: ReviewRecord[];
   gallery: GalleryItem[];
+  popularCombinations: {
+    pairNames: [string, string];
+    itemIds: [string, string];
+    count: number;
+  }[];
 }
 
 export function HomeExperience({
@@ -37,6 +45,7 @@ export function HomeExperience({
   menuItems,
   reviews,
   gallery,
+  popularCombinations,
 }: HomeExperienceProps) {
   const [activeCategory, setActiveCategory] = useState("all");
   const [active360Target, setActive360Target] =
@@ -47,6 +56,7 @@ export function HomeExperience({
       <CinematicParticles />
       <Hero3DStory settings={settings} />
       <BrandStrip />
+      <MoodSelectorSection menuItems={menuItems} />
       <MafiaFavourites
         onSelectCategory={setActiveCategory}
         onOpen360={setActive360Target}
@@ -55,10 +65,13 @@ export function HomeExperience({
         settings={settings}
         categories={categories}
         menuItems={menuItems}
+        popularCombinations={popularCombinations}
         activeCategory={activeCategory}
         onCategoryChange={setActiveCategory}
         onOpen360={setActive360Target}
       />
+      <MealBuilderSection menuItems={menuItems} />
+      <ComboBuilderSection settings={settings} menuItems={menuItems} />
       <AboutSection settings={settings} />
       <GallerySection items={gallery} />
       <ReviewsSection settings={settings} initialReviews={reviews} />

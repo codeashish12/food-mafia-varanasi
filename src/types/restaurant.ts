@@ -1,11 +1,27 @@
-export type OrderType = "takeaway" | "delivery";
+export type OrderType = "takeaway" | "delivery" | "dine_in";
 
 export type OrderStatus =
-  | "pending_confirmation"
+  | "placed"
   | "accepted"
   | "preparing"
-  | "completed"
+  | "packed_ready"
+  | "out_for_delivery"
+  | "delivered"
   | "cancelled";
+
+export type PaymentStatus =
+  | "unpaid"
+  | "cod_pending"
+  | "test_unpaid"
+  | "paid"
+  | "refunded";
+
+export type PaymentMethod =
+  | "whatsapp_request"
+  | "cod"
+  | "pay_at_counter"
+  | "dev_test"
+  | "razorpay_future";
 
 export type ReservationStatus =
   | "pending_review"
@@ -14,6 +30,60 @@ export type ReservationStatus =
   | "cancelled";
 
 export type ReviewStatus = "pending" | "approved" | "hidden";
+
+export type MoodTag =
+  | "Spicy"
+  | "Cheesy"
+  | "Super Hungry"
+  | "Light & Fresh"
+  | "Family Time"
+  | "Something Sweet"
+  | "Budget Friendly";
+
+export type SpiceLevel = "Mild" | "Medium" | "Spicy";
+
+export type ComboRole = "main" | "side" | "beverage" | "dessert";
+
+export type CateringStatus =
+  | "enquiry_received"
+  | "under_review"
+  | "quotation_sent"
+  | "customer_approved"
+  | "booking_confirmed"
+  | "event_completed"
+  | "cancelled";
+
+export interface DeliveryZone {
+  id: string;
+  name: string;
+  areas: string;
+  pincode: string;
+  feeInr: number;
+  estimatedMinutes: number;
+  isActive: boolean;
+}
+
+export interface MealBuilderOption {
+  id: string;
+  label: string;
+  priceDeltaInr: number;
+  isAvailable: boolean;
+}
+
+export interface MealBuilderGroup {
+  id: string;
+  name:
+    | "Base Item"
+    | "Cheese"
+    | "Sauces"
+    | "Toppings"
+    | "Spice Level"
+    | "Extra Ingredients"
+    | "Portion Size";
+  multiSelect: boolean;
+  required: boolean;
+  options: MealBuilderOption[];
+}
 
 export interface RestaurantSettings {
   id: string;
@@ -30,20 +100,40 @@ export interface RestaurantSettings {
   ratingUpdatedLabel: string;
   googleReviewUrl: string;
   googleReviewUrlVerified: boolean;
-  openingTime: string; // HH:mm or empty if unverified
-  closingTime: string; // HH:mm e.g. "20:00"
+  openingTime: string;
+  closingTime: string;
   hoursVerified: boolean;
   hoursNote: string;
   services: string[];
   mapsPlusCode: string;
   instagramUrl: string;
   instagramVerified: boolean;
+  facebookUrl: string;
+  facebookVerified: boolean;
   swiggyUrl: string;
   swiggyVerified: boolean;
+  gaMeasurementId: string;
+  metaPixelId: string;
   taxRatePercent: number;
   taxesVerified: boolean;
   deliveryFeeInr: number;
   deliveryFeeVerified: boolean;
+  deliveryRadiusKm: number;
+  minOrderInr: number;
+  baseDeliveryChargeInr: number;
+  perKmChargeInr: number;
+  deliveryZones: DeliveryZone[];
+  codEnabled: boolean;
+  requireDeliveryOtp: boolean;
+  onlinePaymentEnabled: boolean; // Always false until Razorpay activated
+  comboDiscountPercent: number;
+  loyaltyEnabled: boolean; // Disabled until restaurant approves reward rules
+  pointsPer100Inr: number;
+  pointValueInr: number;
+  cateringEnabled: boolean;
+  approvedCateringTypes: string[];
+  whatsappCloudApiEnabled: boolean;
+  kitchenSoundEnabled: boolean;
   showDemoMenu: boolean;
   promoBannerEnabled: boolean;
   promoBannerText: string;
@@ -81,6 +171,14 @@ export interface MenuItem {
   isDemo: boolean;
   imageUrl: string;
   customizationOptions: CustomizationOption[];
+  moodTags: MoodTag[];
+  spiceLevel: SpiceLevel;
+  ingredients: string[];
+  allergens: string[];
+  allergensConfirmed: boolean;
+  builderEligible: boolean;
+  builderGroups: MealBuilderGroup[];
+  comboRole: ComboRole | null;
   sortOrder: number;
 }
 
@@ -108,23 +206,152 @@ export interface OrderItemPayload {
   isDemo: boolean;
 }
 
+export interface OrderStatusEntry {
+  status: OrderStatus;
+  timestamp: string;
+  note?: string;
+}
+
 export interface OrderRecord {
   id: string;
   orderCode: string;
+  invoiceNumber: string;
   customerName: string;
   customerPhone: string;
+  customerId?: string;
   orderType: OrderType;
   deliveryAddress: string;
+  deliveryZoneId?: string;
+  deliveryZoneName?: string;
+  estimatedDeliveryMinutes?: number;
   specialInstructions: string;
   items: OrderItemPayload[];
   subtotalInr: number;
+  discountInr: number;
+  couponCode?: string;
   taxInr: number;
   deliveryFeeInr: number;
   totalInr: number;
   status: OrderStatus;
-  channel: "web_request" | "whatsapp_handoff";
+  paymentStatus: PaymentStatus;
+  paymentMethod: PaymentMethod;
+  paymentReference?: string;
+  channel: "web_request" | "whatsapp_handoff" | "qr_table" | "dev_test";
+  assignedRiderId?: string;
+  assignedRiderName?: string;
+  assignedRiderPhone?: string;
+  deliveryOtp?: string;
+  pickedUpAt?: string;
+  deliveredAt?: string;
+  tableNumber?: string;
+  isTestOrder?: boolean;
+  idempotencyKey?: string;
+  statusHistory: OrderStatusEntry[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface KitchenOrderView {
+  id: string;
+  orderCode: string;
+  orderType: OrderType;
+  tableNumber?: string;
+  status: OrderStatus;
+  specialInstructions: string;
+  items: {
+    name: string;
+    quantity: number;
+    selectedOptions: { label: string }[];
+    specialInstructions?: string;
+  }[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CouponRecord {
+  id: string;
+  code: string;
+  description: string;
+  discountType: "percent" | "flat";
+  discountValue: number;
+  minOrderInr: number;
+  maxDiscountInr: number;
+  isActive: boolean;
+  expiresAt?: string;
+}
+
+export interface RiderRecord {
+  id: string;
+  name: string;
+  phone: string;
+  vehicle: string;
+  isAvailable: boolean;
+  accessPinHash: string;
+  createdAt: string;
+}
+
+export interface RiderPublic {
+  id: string;
+  name: string;
+  phone: string;
+  vehicle: string;
+  isAvailable: boolean;
+}
+
+export interface RestaurantTable {
+  id: string;
+  tableNumber: string;
+  label: string;
+  seats: number;
+  token: string;
+  isActive: boolean;
+}
+
+export interface CateringQuotationLine {
+  label: string;
+  quantity: number;
+  unitPriceInr: number;
+}
+
+export interface CateringEnquiry {
+  id: string;
+  enquiryCode: string;
+  customerName: string;
+  customerPhone: string;
+  customerEmail?: string;
+  eventType: string;
+  eventDate: string;
+  eventLocation: string;
+  guestCount: number;
+  preferredCuisine: string;
+  foodPreferences: string;
+  estimatedBudget: string;
+  serviceRequirements: string;
+  additionalInstructions: string;
+  status: CateringStatus;
+  quotationNumber?: string;
+  quotationItems: CateringQuotationLine[];
+  quotationTotalInr: number;
+  advanceRequiredInr: number;
+  advancePaidInr: number;
+  advancePaymentStatus: "unpaid" | "recorded_offline";
+  staffNotes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomerAccount {
+  id: string;
+  name: string;
+  phone: string;
+  email?: string;
+  address?: string;
+  birthday?: string;
+  referralCode: string;
+  referredBy?: string;
+  pointsBalance: number;
+  tier: "Bronze" | "Silver" | "Gold" | "Mafia VIP";
+  createdAt: string;
 }
 
 export interface ReservationRecord {
@@ -164,6 +391,13 @@ export interface GalleryItem {
   sortOrder: number;
 }
 
+export interface EventLogRecord {
+  id: string;
+  eventType: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
 export interface StoreSnapshot {
   settings: RestaurantSettings;
   categories: MenuCategory[];
@@ -172,9 +406,15 @@ export interface StoreSnapshot {
   reservations: ReservationRecord[];
   reviews: ReviewRecord[];
   gallery: GalleryItem[];
+  coupons: CouponRecord[];
+  riders: RiderRecord[];
+  tables: RestaurantTable[];
+  cateringEnquiries: CateringEnquiry[];
+  customers: CustomerAccount[];
+  eventLogs: EventLogRecord[];
   localAdmin?: {
     email: string;
     passwordHash: string;
-    role: "owner" | "manager";
+    role: "owner" | "manager" | "kitchen";
   } | null;
 }

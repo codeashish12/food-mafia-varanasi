@@ -5,7 +5,7 @@ import { settingsUpdateSchema } from "@/lib/validation";
 
 export async function PUT(req: NextRequest) {
   const admin = await getAuthenticatedAdmin();
-  if (!admin) {
+  if (!admin || admin.role === "kitchen") {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

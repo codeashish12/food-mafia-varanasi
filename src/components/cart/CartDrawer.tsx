@@ -1,31 +1,41 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Image from "next/image";
+import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertTriangle,
   Check,
   Copy,
+  FileText,
+  Lock,
   MessageSquare,
   Minus,
+  PackageSearch,
   Phone,
   Plus,
   ShoppingBag,
+  Tag,
   Trash2,
   X,
 } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { OrderRecord, OrderType, RestaurantSettings } from "@/types/restaurant";
+import {
+  MenuItem,
+  OrderRecord,
+  OrderType,
+  RestaurantSettings,
+} from "@/types/restaurant";
 import { useCart } from "@/components/providers/CartProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { buildWhatsAppOrderMessage, formatInr } from "@/lib/utils";
 
 const checkoutFormSchema = z
   .object({
-    orderType: z.enum(["takeaway", "delivery"]),
+    orderType: z.enum(["takeaway", "delivery", "dine_in"]),
     customerName: z
       .string()
       .trim()
@@ -38,8 +48,12 @@ const checkoutFormSchema = z
         /^(\+91[\-\s]?)?[6-9]\d{9}$/,
         "Enter a valid 10-digit Indian mobile number."
       ),
+    deliveryZoneId: z.string().optional().default(""),
     deliveryAddress: z.string().trim().max(300).optional().default(""),
     specialInstructions: z.string().trim().max(300).optional().default(""),
+    paymentMethod: z
+      .enum(["whatsapp_request", "cod", "pay_at_counter", "dev_test"])
+      .default("whatsapp_request"),
   })
   .superRefine((data, ctx) => {
     if (
@@ -56,23 +70,46 @@ const checkoutFormSchema = z
 
 type CheckoutFormValues = z.infer<typeof checkoutFormSchema>;
 
-export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
+export function CartDrawer({
+  settings,
+  menuItems = [],
+}: {
+  settings: RestaurantSettings;
+  menuItems?: MenuItem[];
+}) {
   const {
     items,
     subtotalInr,
     isDrawerOpen,
+    tableSession,
     closeDrawer,
+    addToCart,
     updateQuantity,
     removeItem,
     clearCart,
   } = useCart();
   const { pushToast } = useToast();
+
   const [submitting, setSubmitting] = useState(false);
+  const [couponInput, setCouponInput] = useState("");
+  const [appliedCoupon, setAppliedCoupon] = useState<{
+    code: string;
+    discountInr: number;
+  } | null>(null);
+  const [couponError, setCouponError] = useState("");
   const [submittedOrder, setSubmittedOrder] = useState<{
     order: OrderRecord;
     whatsappMessage: string;
   } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [idempotencyKey, setIdempotencyKey] = useState(() =>
+    typeof crypto !== "undefined" ? crypto.randomUUID() : String(Date.now())
+  );
+
+  const activeZones = useMemo(
+    () => settings.deliveryZones.filter((z) => z.isActive),
+    [settings.deliveryZones]
+  );
 
   const {
     register,
@@ -83,71 +120,178 @@ export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
   } = useForm<CheckoutFormValues>({
     resolver: zodResolver(checkoutFormSchema),
     defaultValues: {
-      orderType: "takeaway",
+      orderType: tableSession ? "dine_in" : "takeaway",
       customerName: "",
       customerPhone: "",
+      deliveryZoneId: activeZones[0]?.id ?? "",
       deliveryAddress: "",
       specialInstructions: "",
+      paymentMethod: "whatsapp_request",
     },
   });
 
+  // Prefill from logged-in customer account & table QR session
+  useEffect(() => {
+    if (tableSession) {
+      setValue("orderType", "dine_in");
+      setValue("paymentMethod", "pay_at_counter");
+    }
+  }, [tableSession, setValue]);
+
+  useEffect(() => {
+    if (!isDrawerOpen) return;
+    fetch("/api/account")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.authenticated && data.customer) {
+          if (!watch("customerName")) setValue("customerName", data.customer.name);
+          if (!watch("customerPhone")) setValue("customerPhone", data.customer.phone);
+          if (!watch("deliveryAddress") && data.customer.address) {
+            setValue("deliveryAddress", data.customer.address);
+          }
+        }
+      })
+      .catch(() => {});
+  }, [isDrawerOpen, setValue, watch]);
+
   const orderType = watch("orderType");
+  const deliveryZoneId = watch("deliveryZoneId");
   const customerName = watch("customerName");
   const customerPhone = watch("customerPhone");
   const deliveryAddress = watch("deliveryAddress");
   const specialInstructions = watch("specialInstructions");
+  const paymentMethod = watch("paymentMethod");
+
+  const selectedZone = useMemo(
+    () => activeZones.find((z) => z.id === deliveryZoneId),
+    [activeZones, deliveryZoneId]
+  );
+
+  const discountInr = appliedCoupon?.discountInr ?? 0;
+  const taxableBase = Math.max(0, subtotalInr - discountInr);
 
   const taxInr = useMemo(() => {
     if (!settings.taxesVerified || settings.taxRatePercent <= 0) return 0;
-    return Math.round((subtotalInr * settings.taxRatePercent) / 100);
-  }, [subtotalInr, settings.taxesVerified, settings.taxRatePercent]);
+    return Math.round((taxableBase * settings.taxRatePercent) / 100);
+  }, [taxableBase, settings.taxesVerified, settings.taxRatePercent]);
 
   const deliveryFeeInr = useMemo(() => {
-    if (orderType !== "delivery" || !settings.deliveryFeeVerified) return 0;
-    return settings.deliveryFeeInr;
-  }, [orderType, settings.deliveryFeeVerified, settings.deliveryFeeInr]);
+    if (orderType !== "delivery") return 0;
+    if (selectedZone) return selectedZone.feeInr;
+    return settings.deliveryFeeVerified ? settings.deliveryFeeInr : 0;
+  }, [
+    orderType,
+    selectedZone,
+    settings.deliveryFeeVerified,
+    settings.deliveryFeeInr,
+  ]);
 
-  const totalInr = subtotalInr + taxInr + deliveryFeeInr;
-
+  const totalInr = taxableBase + taxInr + deliveryFeeInr;
   const hasDemoItems = items.some((i) => i.isDemo);
+  const belowMinDelivery =
+    orderType === "delivery" &&
+    settings.minOrderInr > 0 &&
+    subtotalInr < settings.minOrderInr;
+
+  const recommendedAddOns = useMemo(() => {
+    const inCart = new Set(items.map((i) => i.menuItemId));
+    return menuItems
+      .filter((m) => m.isAvailable && !inCart.has(m.id))
+      .slice(0, 3);
+  }, [items, menuItems]);
 
   const livePreviewMessage = useMemo(() => {
     return buildWhatsAppOrderMessage({
       items,
       subtotalInr,
+      discountInr,
+      couponCode: appliedCoupon?.code,
       taxInr,
       deliveryFeeInr,
       totalInr,
       orderType: orderType as OrderType,
+      tableNumber: tableSession?.tableNumber,
       customerName: customerName || "Guest",
       customerPhone: customerPhone || "Not provided",
       deliveryAddress,
+      deliveryZoneName: selectedZone?.name,
       specialInstructions,
       settings,
     });
   }, [
     items,
     subtotalInr,
+    discountInr,
+    appliedCoupon,
     taxInr,
     deliveryFeeInr,
     totalInr,
     orderType,
+    tableSession,
     customerName,
     customerPhone,
     deliveryAddress,
+    selectedZone,
     specialInstructions,
     settings,
   ]);
 
+  const handleApplyCoupon = async () => {
+    setCouponError("");
+    if (!couponInput.trim()) return;
+    try {
+      const res = await fetch("/api/coupons/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: couponInput.trim(), subtotalInr }),
+      });
+      const data = await res.json();
+      if (!data.valid) {
+        setAppliedCoupon(null);
+        setCouponError(data.reason || "Invalid coupon code.");
+        return;
+      }
+      setAppliedCoupon({
+        code: data.coupon.code,
+        discountInr: data.discountInr,
+      });
+      pushToast({
+        type: "success",
+        title: `Coupon ${data.coupon.code} Applied`,
+        description: `Saved ${formatInr(data.discountInr)}.`,
+      });
+    } catch {
+      setCouponError("Unable to validate coupon.");
+    }
+  };
+
   const onSubmit = async (values: CheckoutFormValues) => {
     if (items.length === 0) return;
+    if (belowMinDelivery) {
+      pushToast({
+        type: "error",
+        title: "Minimum Order Required",
+        description: `Minimum ₹${settings.minOrderInr} required for delivery.`,
+      });
+      return;
+    }
+
     setSubmitting(true);
     try {
       const payload = {
         ...values,
-        channel: settings.whatsappConfirmed
-          ? ("whatsapp_handoff" as const)
-          : ("web_request" as const),
+        couponCode: appliedCoupon?.code ?? "",
+        tableNumber: tableSession?.tableNumber ?? "",
+        tableToken: tableSession?.tableToken ?? "",
+        idempotencyKey,
+        channel:
+          values.paymentMethod === "dev_test"
+            ? ("dev_test" as const)
+            : values.orderType === "dine_in"
+            ? ("qr_table" as const)
+            : settings.whatsappConfirmed
+            ? ("whatsapp_handoff" as const)
+            : ("web_request" as const),
         items: items.map((item) => ({
           menuItemId: item.menuItemId,
           name: item.name,
@@ -172,31 +316,38 @@ export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
       const whatsappMessage = buildWhatsAppOrderMessage({
         items,
         subtotalInr: data.order.subtotalInr,
+        discountInr: data.order.discountInr,
+        couponCode: data.order.couponCode,
         taxInr: data.order.taxInr,
         deliveryFeeInr: data.order.deliveryFeeInr,
         totalInr: data.order.totalInr,
         orderType: values.orderType,
+        tableNumber: tableSession?.tableNumber,
         customerName: values.customerName,
         customerPhone: values.customerPhone,
         deliveryAddress: values.deliveryAddress,
+        deliveryZoneName: selectedZone?.name,
         specialInstructions: values.specialInstructions,
         settings,
+        orderCode: data.order.orderCode,
       });
 
       setSubmittedOrder({ order: data.order, whatsappMessage });
       clearCart();
+      setAppliedCoupon(null);
+      setCouponInput("");
+      setIdempotencyKey(crypto.randomUUID());
       pushToast({
         type: "success",
-        title: `Order Request ${data.order.orderCode} Received`,
-        description:
-          "Pending restaurant confirmation. Food Mafia will confirm availability and final amount.",
+        title: `Order ${data.order.orderCode} Placed`,
+        description: "Track live kitchen progress or view invoice.",
       });
     } catch (err) {
       pushToast({
         type: "error",
-        title: "Order Request Failed",
+        title: "Order Failed",
         description:
-          err instanceof Error ? err.message : "Please try again.",
+          err instanceof Error ? err.message : "Please check your details.",
       });
     } finally {
       setSubmitting(false);
@@ -211,16 +362,13 @@ export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
       pushToast({
         type: "info",
         title: "Order Summary Copied",
-        description: "Paste directly when messaging or calling the restaurant.",
       });
     } catch {
-      pushToast({
-        type: "error",
-        title: "Copy Unavailable",
-        description: "Please select and copy the summary text manually.",
-      });
+      // ignore
     }
   };
+
+  const isDev = process.env.NODE_ENV !== "production";
 
   return (
     <AnimatePresence>
@@ -245,10 +393,12 @@ export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
             <div className="flex items-center justify-between border-b border-white/10 px-6 py-5">
               <div>
                 <p className="font-display text-2xl font-bold tracking-wider uppercase">
-                  Your Order Request
+                  Checkout &amp; Cart
                 </p>
                 <p className="text-xs text-cream/60">
-                  {settings.restaurantName} • Sigra, Varanasi
+                  {tableSession
+                    ? `QR Dine-In • Table ${tableSession.tableNumber}`
+                    : `${settings.restaurantName} • Sigra, Varanasi`}
                 </p>
               </div>
               <button
@@ -271,20 +421,56 @@ export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
                   <div className="border border-gold/40 bg-charcoal p-5">
                     <div className="flex items-center justify-between">
                       <span className="bg-gold/15 px-2.5 py-1 text-[11px] font-bold tracking-widest text-gold uppercase">
-                        Status: Pending Confirmation
+                        Order Placed • Payment:{" "}
+                        {submittedOrder.order.paymentStatus.replace("_", " ")}
                       </span>
-                      <span className="font-mono text-xs text-cream/70">
+                      <span className="font-mono text-xs text-cream/80">
                         {submittedOrder.order.orderCode}
                       </span>
                     </div>
                     <h3 className="mt-3 font-display text-2xl font-bold tracking-wide uppercase">
-                      Request Sent to Kitchen Desk
+                      Sent To Food Mafia Kitchen
                     </h3>
                     <p className="mt-1.5 text-sm leading-relaxed text-cream/75">
-                      Your order is <strong className="text-cream">not yet confirmed</strong>.
-                      Food Mafia staff will verify item availability, taxes/delivery
-                      (if applicable), and confirm the final amount with you.
+                      Invoice{" "}
+                      <strong className="text-cream">
+                        {submittedOrder.order.invoiceNumber}
+                      </strong>{" "}
+                      generated (marked{" "}
+                      <strong className="text-gold">
+                        {submittedOrder.order.paymentStatus.toUpperCase()}
+                      </strong>
+                      ).
+                      {submittedOrder.order.deliveryOtp && (
+                        <span className="mt-2 block border border-flame/40 bg-obsidian p-2.5 text-xs text-cream">
+                          Delivery Verification OTP:{" "}
+                          <strong className="font-mono text-base text-gold">
+                            {submittedOrder.order.deliveryOtp}
+                          </strong>{" "}
+                          (Share with rider upon delivery)
+                        </span>
+                      )}
                     </p>
+                  </div>
+
+                  {/* Direct Tracking & Invoice Actions */}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <Link
+                      href={`/track/${submittedOrder.order.orderCode}`}
+                      onClick={closeDrawer}
+                      className="flex items-center justify-center gap-2 bg-mafia-red px-4 py-3 text-xs font-bold tracking-wider text-cream uppercase hover:bg-flame"
+                    >
+                      <PackageSearch className="h-4 w-4" />
+                      Track Live
+                    </Link>
+                    <Link
+                      href={`/invoice/${submittedOrder.order.orderCode}`}
+                      onClick={closeDrawer}
+                      className="flex items-center justify-center gap-2 border border-gold/40 bg-charcoal px-4 py-3 text-xs font-bold tracking-wider text-gold uppercase hover:bg-gold hover:text-obsidian"
+                    >
+                      <FileText className="h-4 w-4" />
+                      View Invoice
+                    </Link>
                   </div>
 
                   <div className="border border-white/10 bg-charcoal/60 p-4">
@@ -305,54 +491,46 @@ export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
                           </>
                         ) : (
                           <>
-                            <Copy className="h-3.5 w-3.5" /> Copy Summary
+                            <Copy className="h-3.5 w-3.5" /> Copy
                           </>
                         )}
                       </button>
                     </div>
-                    <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-cream/85">
+                    <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-cream/85">
                       {submittedOrder.whatsappMessage}
                     </pre>
                   </div>
 
                   <div className="space-y-2.5">
-                    {settings.whatsappConfirmed ? (
+                    {settings.whatsappConfirmed && (
                       <a
                         href={`https://wa.me/${settings.whatsappNumber}?text=${encodeURIComponent(
                           submittedOrder.whatsappMessage
                         )}`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="flex w-full items-center justify-center gap-2 bg-emerald-600 px-5 py-3.5 text-xs font-bold tracking-[0.16em] text-white uppercase transition-colors hover:bg-emerald-500"
+                        className="flex w-full items-center justify-center gap-2 bg-emerald-600 px-5 py-3.5 text-xs font-bold tracking-[0.16em] text-white uppercase hover:bg-emerald-500"
                       >
                         <MessageSquare className="h-4 w-4" />
-                        Continue on WhatsApp (+91 6387318802)
+                        Send Summary on WhatsApp
                       </a>
-                    ) : (
-                      <div className="border border-white/10 bg-charcoal p-3.5 text-xs text-cream/75">
-                        WhatsApp ordering handoff will appear here once Food Mafia
-                        confirms WhatsApp availability on {settings.phone}. Meanwhile,
-                        please call us directly to confirm your request faster.
-                      </div>
                     )}
-
                     <a
                       href={`tel:${settings.phone.replace(/\s+/g, "")}`}
-                      className="flex w-full items-center justify-center gap-2 border border-white/20 bg-charcoal px-5 py-3.5 text-xs font-bold tracking-[0.16em] text-cream uppercase transition-colors hover:border-flame"
+                      className="flex w-full items-center justify-center gap-2 border border-white/20 bg-charcoal px-5 py-3 text-xs font-bold tracking-[0.16em] text-cream uppercase hover:border-flame"
                     >
                       <Phone className="h-4 w-4 text-flame" />
                       Call {settings.phone}
                     </a>
-
                     <button
                       type="button"
                       onClick={() => {
                         setSubmittedOrder(null);
                         closeDrawer();
                       }}
-                      className="w-full py-2.5 text-xs font-semibold tracking-wider text-cream/60 uppercase hover:text-cream"
+                      className="w-full py-2 text-xs font-semibold tracking-wider text-cream/60 uppercase hover:text-cream"
                     >
-                      Done & Back to Menu
+                      Done
                     </button>
                   </div>
                 </div>
@@ -365,8 +543,8 @@ export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
                     Your Cart Is Empty
                   </h3>
                   <p className="mt-2 max-w-xs text-sm text-cream/65">
-                    Explore Kadhai Paneer, Tawa Roti, Burgers, and Noodles from our
-                    digital menu to start an order request.
+                    Add Kadhai Paneer, Tawa Roti, Burgers, or Noodles from our
+                    digital menu to begin checkout.
                   </p>
                   <button
                     type="button"
@@ -378,7 +556,7 @@ export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
                     }}
                     className="mt-6 bg-mafia-red px-6 py-3 text-xs font-bold tracking-[0.16em] text-cream uppercase hover:bg-flame"
                   >
-                    Browse Our Menu
+                    Explore Menu
                   </button>
                 </div>
               ) : (
@@ -387,8 +565,8 @@ export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
                     <div className="flex items-start gap-2.5 border border-gold/30 bg-gold/10 p-3 text-xs text-gold">
                       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                       <span>
-                        Your cart includes sample menu items whose prices are
-                        pending final confirmation from Food Mafia.
+                        Cart contains sample menu items pending final price
+                        confirmation from Food Mafia.
                       </span>
                     </div>
                   )}
@@ -483,6 +661,75 @@ export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
                     })}
                   </div>
 
+                  {/* Recommended Add-Ons */}
+                  {recommendedAddOns.length > 0 && (
+                    <div>
+                      <p className="mb-2 text-[11px] font-bold tracking-wider text-cream/65 uppercase">
+                        Recommended Add-ons
+                      </p>
+                      <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+                        {recommendedAddOns.map((addon) => (
+                          <button
+                            key={addon.id}
+                            type="button"
+                            onClick={() => addToCart(addon, 1, [], "")}
+                            className="shrink-0 border border-white/15 bg-charcoal px-3 py-2 text-left text-xs hover:border-flame"
+                          >
+                            <p className="font-semibold text-cream">
+                              {addon.name}
+                            </p>
+                            <p className="text-[11px] text-gold">
+                              + {formatInr(addon.priceInr)}
+                            </p>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Coupon Validation */}
+                  <div className="border border-white/10 bg-charcoal/60 p-3.5">
+                    <div className="flex gap-2">
+                      <div className="relative flex-1">
+                        <Tag className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gold" />
+                        <input
+                          type="text"
+                          value={couponInput}
+                          onChange={(e) => setCouponInput(e.target.value)}
+                          placeholder="Coupon code (if issued)"
+                          className="w-full border border-white/15 bg-obsidian py-2 pl-8 pr-3 text-xs text-cream uppercase placeholder:normal-case focus:border-flame focus:outline-none"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleApplyCoupon}
+                        className="border border-gold/40 bg-obsidian px-4 py-2 text-xs font-bold tracking-wider text-gold uppercase hover:bg-gold hover:text-obsidian"
+                      >
+                        Apply
+                      </button>
+                    </div>
+                    {couponError && (
+                      <p className="mt-1.5 text-[11px] text-mafia-red">
+                        {couponError}
+                      </p>
+                    )}
+                    {appliedCoupon && (
+                      <div className="mt-2 flex items-center justify-between text-xs text-emerald-400">
+                        <span>
+                          Applied {appliedCoupon.code} (-
+                          {formatInr(appliedCoupon.discountInr)})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setAppliedCoupon(null)}
+                          className="underline"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
                   {/* Subtotal Breakdown */}
                   <div className="space-y-2 border border-white/10 bg-charcoal/70 p-4 text-sm">
                     <div className="flex justify-between text-cream/80">
@@ -491,34 +738,38 @@ export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
                         {formatInr(subtotalInr)}
                       </span>
                     </div>
+                    {discountInr > 0 && (
+                      <div className="flex justify-between text-xs text-emerald-400">
+                        <span>Coupon Discount</span>
+                        <span>-{formatInr(discountInr)}</span>
+                      </div>
+                    )}
                     {settings.taxesVerified && taxInr > 0 && (
                       <div className="flex justify-between text-xs text-cream/70">
                         <span>Verified Tax ({settings.taxRatePercent}%)</span>
                         <span>{formatInr(taxInr)}</span>
                       </div>
                     )}
-                    {orderType === "delivery" &&
-                      settings.deliveryFeeVerified && (
-                        <div className="flex justify-between text-xs text-cream/70">
-                          <span>Verified Delivery Fee</span>
-                          <span>{formatInr(deliveryFeeInr)}</span>
-                        </div>
-                      )}
-                    {(!settings.taxesVerified ||
-                      (orderType === "delivery" &&
-                        !settings.deliveryFeeVerified)) && (
-                      <p className="border-t border-white/10 pt-2 text-[11px] leading-relaxed text-cream/60">
-                        Applicable taxes & delivery fees (if any) will be
-                        confirmed by Food Mafia before acceptance.
-                      </p>
+                    {orderType === "delivery" && (
+                      <div className="flex justify-between text-xs text-cream/70">
+                        <span>
+                          Delivery Charge
+                          {selectedZone ? ` (${selectedZone.name})` : ""}
+                        </span>
+                        <span>
+                          {deliveryFeeInr > 0
+                            ? formatInr(deliveryFeeInr)
+                            : "₹0 / To Confirm"}
+                        </span>
+                      </div>
                     )}
                     <div className="flex justify-between border-t border-white/10 pt-2 text-base font-bold text-cream">
-                      <span>Estimated Total</span>
+                      <span>Final Payable</span>
                       <span className="text-gold">{formatInr(totalInr)}</span>
                     </div>
                   </div>
 
-                  {/* Order Request Form */}
+                  {/* Checkout Form */}
                   <form
                     id="checkout-order-form"
                     onSubmit={handleSubmit(onSubmit)}
@@ -526,33 +777,78 @@ export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
                   >
                     <div>
                       <span className="mb-2 block text-xs font-semibold tracking-wider text-cream/75 uppercase">
-                        Order Type
+                        Fulfillment Mode
                       </span>
-                      <div className="grid grid-cols-2 gap-2.5">
+                      <div
+                        className={`grid gap-2 ${
+                          tableSession ? "grid-cols-3" : "grid-cols-2"
+                        }`}
+                      >
                         <button
                           type="button"
                           onClick={() => setValue("orderType", "takeaway")}
-                          className={`border py-2.5 text-xs font-bold tracking-wider uppercase transition-colors ${
+                          className={`border py-2.5 text-[11px] font-bold tracking-wider uppercase transition-colors ${
                             orderType === "takeaway"
                               ? "border-flame bg-flame/15 text-cream"
                               : "border-white/15 bg-charcoal text-cream/65 hover:text-cream"
                           }`}
                         >
-                          Takeaway / Drive-Thru
+                          Self-Pickup
                         </button>
                         <button
                           type="button"
                           onClick={() => setValue("orderType", "delivery")}
-                          className={`border py-2.5 text-xs font-bold tracking-wider uppercase transition-colors ${
+                          className={`border py-2.5 text-[11px] font-bold tracking-wider uppercase transition-colors ${
                             orderType === "delivery"
                               ? "border-flame bg-flame/15 text-cream"
                               : "border-white/15 bg-charcoal text-cream/65 hover:text-cream"
                           }`}
                         >
-                          No-Contact Delivery
+                          Delivery
                         </button>
+                        {tableSession && (
+                          <button
+                            type="button"
+                            onClick={() => setValue("orderType", "dine_in")}
+                            className={`border py-2.5 text-[11px] font-bold tracking-wider uppercase transition-colors ${
+                              orderType === "dine_in"
+                                ? "border-flame bg-flame/15 text-cream"
+                                : "border-white/15 bg-charcoal text-cream/65 hover:text-cream"
+                            }`}
+                          >
+                            Table {tableSession.tableNumber}
+                          </button>
+                        )}
                       </div>
                     </div>
+
+                    {orderType === "delivery" && activeZones.length > 0 && (
+                      <div>
+                        <label className="mb-1 block text-xs text-cream/75">
+                          Varanasi Delivery Zone *
+                        </label>
+                        <select
+                          {...register("deliveryZoneId")}
+                          className="w-full border border-white/15 bg-charcoal px-3 py-2.5 text-xs text-cream focus:border-flame focus:outline-none"
+                        >
+                          {activeZones.map((zone) => (
+                            <option key={zone.id} value={zone.id}>
+                              {zone.name} ({zone.estimatedMinutes} mins •{" "}
+                              {zone.feeInr > 0
+                                ? formatInr(zone.feeInr)
+                                : "Fee to confirm"}
+                              )
+                            </option>
+                          ))}
+                        </select>
+                        {belowMinDelivery && (
+                          <p className="mt-1 text-xs text-flame">
+                            Minimum order of ₹{settings.minOrderInr} required
+                            for delivery.
+                          </p>
+                        )}
+                      </div>
+                    )}
 
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div>
@@ -592,11 +888,11 @@ export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
                     {orderType === "delivery" && (
                       <div>
                         <label className="mb-1 block text-xs text-cream/75">
-                          Delivery Address in Varanasi *
+                          Delivery Address *
                         </label>
                         <textarea
                           rows={2}
-                          placeholder="House/Flat no., Landmark, Area (e.g., Sigra / Vidyapeeth Rd)"
+                          placeholder="House/Flat no., Landmark, Sigra / Vidyapeeth Rd..."
                           {...register("deliveryAddress")}
                           className="w-full border border-white/15 bg-charcoal px-3 py-2.5 text-sm text-cream placeholder:text-cream/35 focus:border-flame focus:outline-none"
                         />
@@ -610,22 +906,90 @@ export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
 
                     <div>
                       <label className="mb-1 block text-xs text-cream/75">
-                        Special Instructions (Optional)
+                        Delivery / Kitchen Instructions
                       </label>
                       <input
                         type="text"
-                        placeholder="Spice level, no onion/garlic, landmark notes..."
+                        placeholder="Gate code, spice level, no onion/garlic..."
                         {...register("specialInstructions")}
                         className="w-full border border-white/15 bg-charcoal px-3 py-2.5 text-sm text-cream placeholder:text-cream/35 focus:border-flame focus:outline-none"
                       />
                     </div>
 
-                    {/* Live WhatsApp Summary Preview */}
+                    {/* Payment Method Selection (Razorpay intentionally disabled) */}
+                    <div className="space-y-2 border border-white/10 bg-charcoal/50 p-3.5">
+                      <p className="text-[11px] font-bold tracking-wider text-cream/75 uppercase">
+                        Payment Option
+                      </p>
+
+                      <label className="flex cursor-pointer items-center gap-2 text-xs">
+                        <input
+                          type="radio"
+                          value="whatsapp_request"
+                          checked={paymentMethod === "whatsapp_request"}
+                          onChange={() =>
+                            setValue("paymentMethod", "whatsapp_request")
+                          }
+                        />
+                        <span>Confirm &amp; Pay via Restaurant Desk / Call</span>
+                      </label>
+
+                      {settings.codEnabled && orderType === "delivery" && (
+                        <label className="flex cursor-pointer items-center gap-2 text-xs">
+                          <input
+                            type="radio"
+                            value="cod"
+                            checked={paymentMethod === "cod"}
+                            onChange={() => setValue("paymentMethod", "cod")}
+                          />
+                          <span>Cash on Delivery (COD)</span>
+                        </label>
+                      )}
+
+                      {orderType !== "delivery" && (
+                        <label className="flex cursor-pointer items-center gap-2 text-xs">
+                          <input
+                            type="radio"
+                            value="pay_at_counter"
+                            checked={paymentMethod === "pay_at_counter"}
+                            onChange={() =>
+                              setValue("paymentMethod", "pay_at_counter")
+                            }
+                          />
+                          <span>Pay at Restaurant Counter</span>
+                        </label>
+                      )}
+
+                      {isDev && (
+                        <label className="flex cursor-pointer items-center gap-2 text-xs text-gold">
+                          <input
+                            type="radio"
+                            value="dev_test"
+                            checked={paymentMethod === "dev_test"}
+                            onChange={() =>
+                              setValue("paymentMethod", "dev_test")
+                            }
+                          />
+                          <span>
+                            Dev Test Checkout (Unpaid Test Order Only)
+                          </span>
+                        </label>
+                      )}
+
+                      <div className="flex items-center gap-2 border-t border-white/10 pt-2 text-[11px] text-cream/45">
+                        <Lock className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          Online Payment (Razorpay) is currently disabled until
+                          merchant activation.
+                        </span>
+                      </div>
+                    </div>
+
                     <details className="border border-white/10 bg-charcoal/50 p-3 text-xs">
                       <summary className="cursor-pointer font-semibold tracking-wider text-cream/75 uppercase">
                         Preview Structured Order Summary
                       </summary>
-                      <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap font-sans text-[11px] leading-relaxed text-cream/70">
+                      <pre className="mt-2 max-h-36 overflow-y-auto whitespace-pre-wrap font-sans text-[11px] leading-relaxed text-cream/70">
                         {livePreviewMessage}
                       </pre>
                     </details>
@@ -634,23 +998,21 @@ export function CartDrawer({ settings }: { settings: RestaurantSettings }) {
               )}
             </div>
 
-            {/* Footer CTA */}
             {!submittedOrder && items.length > 0 && (
               <div className="border-t border-white/10 bg-obsidian p-5">
                 <button
                   type="submit"
                   form="checkout-order-form"
-                  disabled={submitting}
+                  disabled={submitting || belowMinDelivery}
                   className="flex w-full items-center justify-center gap-2 bg-mafia-red py-3.5 text-xs font-bold tracking-[0.18em] text-cream uppercase transition-colors hover:bg-flame disabled:opacity-50"
                 >
                   {submitting
-                    ? "Submitting Request..."
-                    : settings.whatsappConfirmed
-                    ? "Submit Request & Prepare WhatsApp"
-                    : "Submit Order Request"}
+                    ? "Placing Order..."
+                    : `Place Order • ${formatInr(totalInr)}`}
                 </button>
                 <p className="mt-2 text-center text-[11px] text-cream/55">
-                  Orders are confirmed only after acceptance by Food Mafia staff.
+                  Unpaid orders remain marked pending until paid at delivery or
+                  counter.
                 </p>
               </div>
             )}

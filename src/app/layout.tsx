@@ -12,7 +12,9 @@ import { Navbar } from "@/components/layout/Navbar";
 import { MobileBottomBar } from "@/components/layout/MobileBottomBar";
 import { CartDrawer } from "@/components/cart/CartDrawer";
 import { Footer } from "@/components/layout/Footer";
-import { getRestaurantSettings } from "@/lib/data-store";
+import { BrandIntro } from "@/components/ui/BrandIntro";
+import { AnalyticsConsent } from "@/components/ui/AnalyticsConsent";
+import { getPublicBootstrapData } from "@/lib/data-store";
 
 const barlowCondensed = Barlow_Condensed({
   subsets: ["latin"],
@@ -102,7 +104,7 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const settings = await getRestaurantSettings();
+  const { settings, menuItems } = await getPublicBootstrapData();
 
   const structuredData = {
     "@context": "https://schema.org",
@@ -145,11 +147,13 @@ export default async function RootLayout({
         />
         <ToastProvider>
           <CartProvider>
+            <BrandIntro />
             <Navbar settings={settings} />
             {children}
             <Footer settings={settings} />
-            <CartDrawer settings={settings} />
-            <MobileBottomBar settings={settings} />
+            <CartDrawer settings={settings} menuItems={menuItems} />
+            <MobileBottomBar />
+            <AnalyticsConsent settings={settings} />
           </CartProvider>
         </ToastProvider>
       </body>

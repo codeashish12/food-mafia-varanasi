@@ -7,9 +7,17 @@ import {
   createSupabaseServerClient,
   isSupabaseConfigured,
 } from "@/lib/supabase/server";
-import { getLocalAdminRecord, setLocalAdminRecord } from "@/lib/data-store";
+import {
+  getCustomerByPhone,
+  getLocalAdminRecord,
+  getRiderByPhone,
+  setLocalAdminRecord,
+} from "@/lib/data-store";
 
 const SESSION_COOKIE_NAME = "fm_admin_session";
+const RIDER_COOKIE_NAME = "fm_rider_session";
+const CUSTOMER_COOKIE_NAME = "fm_customer_session";
+
 const IS_SERVERLESS = Boolean(
   process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
 );
@@ -17,14 +25,33 @@ const SECRET_FILE_PATH = IS_SERVERLESS
   ? path.join(os.tmpdir(), "food-mafia-data", ".session_secret")
   : path.join(process.cwd(), ".data", ".session_secret");
 
+const globalForSecret = globalThis as unknown as {
+  __foodMafiaEphemeralSecret?: string;
+};
+
 export interface AdminIdentity {
   email: string;
-  role: "owner" | "manager";
+  role: "owner" | "manager" | "kitchen";
   provider: "supabase" | "local";
 }
 
+export interface RiderIdentity {
+  id: string;
+  name: string;
+  phone: string;
+}
+
+export interface CustomerIdentity {
+  id: string;
+  name: string;
+  phone: string;
+}
+
 async function getSessionSecret(): Promise<string> {
-  if (process.env.ADMIN_SESSION_SECRET && process.env.ADMIN_SESSION_SECRET.length >= 16) {
+  if (
+    process.env.ADMIN_SESSION_SECRET &&
+    process.env.ADMIN_SESSION_SECRET.length >= 16
+  ) {
     return process.env.ADMIN_SESSION_SECRET;
   }
   if (process.env.NODE_ENV === "production") {
@@ -32,12 +59,24 @@ async function getSessionSecret(): Promise<string> {
       "ADMIN_SESSION_SECRET environment variable must be configured in production."
     );
   }
-  await fs.mkdir(path.dirname(SECRET_FILE_PATH), { recursive: true });
+  if (globalForSecret.__foodMafiaEphemeralSecret) {
+    return globalForSecret.__foodMafiaEphemeralSecret;
+  }
   try {
-    return (await fs.readFile(SECRET_FILE_PATH, "utf-8")).trim();
+    await fs.mkdir(path.dirname(SECRET_FILE_PATH), { recursive: true });
+    try {
+      const existing = (await fs.readFile(SECRET_FILE_PATH, "utf-8")).trim();
+      globalForSecret.__foodMafiaEphemeralSecret = existing;
+      return existing;
+    } catch {
+      const generated = crypto.randomBytes(32).toString("hex");
+      await fs.writeFile(SECRET_FILE_PATH, generated, "utf-8");
+      globalForSecret.__foodMafiaEphemeralSecret = generated;
+      return generated;
+    }
   } catch {
     const generated = crypto.randomBytes(32).toString("hex");
-    await fs.writeFile(SECRET_FILE_PATH, generated, "utf-8");
+    globalForSecret.__foodMafiaEphemeralSecret = generated;
     return generated;
   }
 }
@@ -67,9 +106,9 @@ async function signPayload(payload: object): Promise<string> {
   return `${data}.${sig}`;
 }
 
-async function verifyToken(
+async function verifyToken<T extends { exp: number }>(
   token: string
-): Promise<{ email: string; role: "owner" | "manager"; exp: number } | null> {
+): Promise<T | null> {
   try {
     const [data, sig] = token.split(".");
     if (!data || !sig) return null;
@@ -86,7 +125,7 @@ async function verifyToken(
     }
     const decoded = JSON.parse(
       Buffer.from(data, "base64url").toString("utf-8")
-    ) as { email: string; role: "owner" | "manager"; exp: number };
+    ) as T;
     if (!decoded.exp || Date.now() > decoded.exp) return null;
     return decoded;
   } catch {
@@ -95,7 +134,6 @@ async function verifyToken(
 }
 
 export async function getAuthenticatedAdmin(): Promise<AdminIdentity | null> {
-  // 1. Check Supabase Auth + Role Table when Supabase is configured
   if (isSupabaseConfigured()) {
     const supabase = await createSupabaseServerClient();
     if (supabase) {
@@ -108,7 +146,12 @@ export async function getAuthenticatedAdmin(): Promise<AdminIdentity | null> {
           .select("email, role")
           .eq("id", user.id)
           .maybeSingle();
-        if (profile && (profile.role === "owner" || profile.role === "manager")) {
+        if (
+          profile &&
+          (profile.role === "owner" ||
+            profile.role === "manager" ||
+            profile.role === "kitchen")
+        ) {
           return {
             email: profile.email,
             role: profile.role,
@@ -119,11 +162,14 @@ export async function getAuthenticatedAdmin(): Promise<AdminIdentity | null> {
     }
   }
 
-  // 2. Check signed local HTTP-only session cookie
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (!token) return null;
-  const decoded = await verifyToken(token);
+  const decoded = await verifyToken<{
+    email: string;
+    role: "owner" | "manager" | "kitchen";
+    exp: number;
+  }>(token);
   if (!decoded) return null;
 
   return {
@@ -165,7 +211,7 @@ export async function registerFirstLocalAdmin(
 export async function verifyLocalAdminCredentials(
   email: string,
   password: string
-): Promise<{ email: string; role: "owner" | "manager" } | null> {
+): Promise<{ email: string; role: "owner" | "manager" | "kitchen" } | null> {
   const normalized = email.trim().toLowerCase();
 
   if (
@@ -189,12 +235,12 @@ export async function verifyLocalAdminCredentials(
 
 export async function createAdminSessionCookie(identity: {
   email: string;
-  role: "owner" | "manager";
+  role: "owner" | "manager" | "kitchen";
 }) {
   const token = await signPayload({
     email: identity.email,
     role: identity.role,
-    exp: Date.now() + 1000 * 60 * 60 * 12, // 12 hours
+    exp: Date.now() + 1000 * 60 * 60 * 12,
   });
   const cookieStore = await cookies();
   cookieStore.set(SESSION_COOKIE_NAME, token, {
@@ -209,4 +255,76 @@ export async function createAdminSessionCookie(identity: {
 export async function clearAdminSessionCookie() {
   const cookieStore = await cookies();
   cookieStore.delete(SESSION_COOKIE_NAME);
+}
+
+// Rider Auth Helpers
+export async function verifyRiderCredentials(
+  phone: string,
+  pin: string
+): Promise<RiderIdentity | null> {
+  const rider = await getRiderByPhone(phone.trim());
+  if (!rider) return null;
+  if (!verifyPassword(pin, rider.accessPinHash)) return null;
+  return { id: rider.id, name: rider.name, phone: rider.phone };
+}
+
+export async function createRiderSessionCookie(identity: RiderIdentity) {
+  const token = await signPayload({
+    ...identity,
+    exp: Date.now() + 1000 * 60 * 60 * 12,
+  });
+  const cookieStore = await cookies();
+  cookieStore.set(RIDER_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: 60 * 60 * 12,
+  });
+}
+
+export async function getAuthenticatedRider(): Promise<RiderIdentity | null> {
+  const cookieStore = await cookies();
+  const token = cookieStore.get(RIDER_COOKIE_NAME)?.value;
+  if (!token) return null;
+  const decoded = await verifyToken<RiderIdentity & { exp: number }>(token);
+  if (!decoded) return null;
+  return { id: decoded.id, name: decoded.name, phone: decoded.phone };
+}
+
+export async function clearRiderSessionCookie() {
+  const cookieStore = await cookies();
+  cookieStore.delete(RIDER_COOKIE_NAME);
+}
+
+// Customer Account Session Helpers
+export async function createCustomerSessionCookie(identity: CustomerIdentity) {
+  const token = await signPayload({
+    ...identity,
+    exp: Date.now() + 1000 * 60 * 60 * 24 * 14,
+  });
+  const cookieStore = await cookies();
+  cookieStore.set(CUSTOMER_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 14,
+  });
+}
+
+export async function getAuthenticatedCustomer(): Promise<CustomerIdentity | null> {
+  const cookieStore = await cookies();
+  const token = cookieStore.get(CUSTOMER_COOKIE_NAME)?.value;
+  if (!token) return null;
+  const decoded = await verifyToken<CustomerIdentity & { exp: number }>(token);
+  if (!decoded) return null;
+  const record = await getCustomerByPhone(decoded.phone);
+  if (!record) return null;
+  return { id: record.id, name: record.name, phone: record.phone };
+}
+
+export async function clearCustomerSessionCookie() {
+  const cookieStore = await cookies();
+  cookieStore.delete(CUSTOMER_COOKIE_NAME);
 }

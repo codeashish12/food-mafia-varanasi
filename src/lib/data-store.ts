@@ -2,16 +2,30 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import {
+  CateringEnquiry,
+  CateringQuotationLine,
+  CateringStatus,
+  CouponRecord,
+  CustomerAccount,
+  DeliveryZone,
+  EventLogRecord,
   GalleryItem,
+  KitchenOrderView,
   MenuCategory,
   MenuItem,
+  MoodTag,
   OrderRecord,
   OrderStatus,
+  PaymentStatus,
   ReservationRecord,
   ReservationStatus,
   RestaurantSettings,
+  RestaurantTable,
   ReviewRecord,
   ReviewStatus,
+  RiderPublic,
+  RiderRecord,
+  SpiceLevel,
   StoreSnapshot,
 } from "@/types/restaurant";
 import { INITIAL_SEED_DATA } from "@/lib/seed-data";
@@ -19,6 +33,11 @@ import {
   createSupabaseAdminClient,
   isSupabaseAdminConfigured,
 } from "@/lib/supabase/admin";
+import {
+  dispatchFutureAutomations,
+  RestaurantEventType,
+} from "@/lib/integrations/automation";
+import { generateDeliveryOtp, generateShortCode } from "@/lib/utils";
 
 const IS_SERVERLESS = Boolean(
   process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
@@ -32,6 +51,96 @@ const globalForStore = globalThis as unknown as {
   __foodMafiaMemoryStore?: StoreSnapshot;
 };
 
+function mergeMenuItemDefaults(item: Partial<MenuItem>): MenuItem {
+  const seedMatch = INITIAL_SEED_DATA.menuItems.find((m) => m.id === item.id);
+  return {
+    id: String(item.id ?? crypto.randomUUID()),
+    categoryId: String(item.categoryId ?? seedMatch?.categoryId ?? ""),
+    categorySlug: String(item.categorySlug ?? seedMatch?.categorySlug ?? "burgers"),
+    name: String(item.name ?? "Dish"),
+    slug: String(item.slug ?? "dish"),
+    description: String(item.description ?? ""),
+    priceInr: Number(item.priceInr ?? 0),
+    isVeg: item.isVeg ?? true,
+    isAvailable: item.isAvailable ?? true,
+    isKnownDish: item.isKnownDish ?? false,
+    isVerified: item.isVerified ?? false,
+    isDemo: item.isDemo ?? true,
+    imageUrl: String(item.imageUrl ?? "/images/hero-burger.jpg"),
+    customizationOptions: item.customizationOptions ?? [],
+    moodTags: (item.moodTags ?? seedMatch?.moodTags ?? []) as MoodTag[],
+    spiceLevel: (item.spiceLevel ?? seedMatch?.spiceLevel ?? "Medium") as SpiceLevel,
+    ingredients: item.ingredients ?? seedMatch?.ingredients ?? [],
+    allergens: item.allergens ?? seedMatch?.allergens ?? [],
+    allergensConfirmed: item.allergensConfirmed ?? false,
+    builderEligible: item.builderEligible ?? seedMatch?.builderEligible ?? false,
+    builderGroups: item.builderGroups ?? seedMatch?.builderGroups ?? [],
+    comboRole: item.comboRole ?? seedMatch?.comboRole ?? null,
+    sortOrder: Number(item.sortOrder ?? 99),
+  };
+}
+
+function normalizeOrderStatus(raw: string): OrderStatus {
+  if (raw === "pending_confirmation") return "placed";
+  if (raw === "completed") return "delivered";
+  const valid: OrderStatus[] = [
+    "placed",
+    "accepted",
+    "preparing",
+    "packed_ready",
+    "out_for_delivery",
+    "delivered",
+    "cancelled",
+  ];
+  return valid.includes(raw as OrderStatus) ? (raw as OrderStatus) : "placed";
+}
+
+function normalizeOrderRecord(o: Partial<OrderRecord>): OrderRecord {
+  const status = normalizeOrderStatus(String(o.status ?? "placed"));
+  const createdAt = String(o.createdAt ?? new Date().toISOString());
+  return {
+    id: String(o.id ?? crypto.randomUUID()),
+    orderCode: String(o.orderCode ?? generateShortCode("FM")),
+    invoiceNumber: String(o.invoiceNumber ?? `INV-${String(o.orderCode ?? "001")}`),
+    customerName: String(o.customerName ?? "Guest"),
+    customerPhone: String(o.customerPhone ?? ""),
+    customerId: o.customerId,
+    orderType: (o.orderType ?? "takeaway") as OrderRecord["orderType"],
+    deliveryAddress: String(o.deliveryAddress ?? ""),
+    deliveryZoneId: o.deliveryZoneId,
+    deliveryZoneName: o.deliveryZoneName,
+    estimatedDeliveryMinutes: o.estimatedDeliveryMinutes,
+    specialInstructions: String(o.specialInstructions ?? ""),
+    items: o.items ?? [],
+    subtotalInr: Number(o.subtotalInr ?? 0),
+    discountInr: Number(o.discountInr ?? 0),
+    couponCode: o.couponCode,
+    taxInr: Number(o.taxInr ?? 0),
+    deliveryFeeInr: Number(o.deliveryFeeInr ?? 0),
+    totalInr: Number(o.totalInr ?? 0),
+    status,
+    paymentStatus: (o.paymentStatus ?? "unpaid") as PaymentStatus,
+    paymentMethod: (o.paymentMethod ?? "whatsapp_request") as OrderRecord["paymentMethod"],
+    paymentReference: o.paymentReference,
+    channel: (o.channel ?? "web_request") as OrderRecord["channel"],
+    assignedRiderId: o.assignedRiderId,
+    assignedRiderName: o.assignedRiderName,
+    assignedRiderPhone: o.assignedRiderPhone,
+    deliveryOtp: o.deliveryOtp,
+    pickedUpAt: o.pickedUpAt,
+    deliveredAt: o.deliveredAt,
+    tableNumber: o.tableNumber,
+    isTestOrder: Boolean(o.isTestOrder),
+    idempotencyKey: o.idempotencyKey,
+    statusHistory:
+      Array.isArray(o.statusHistory) && o.statusHistory.length > 0
+        ? o.statusHistory
+        : [{ status, timestamp: createdAt }],
+    createdAt,
+    updatedAt: String(o.updatedAt ?? createdAt),
+  };
+}
+
 async function ensureLocalStore(): Promise<StoreSnapshot> {
   if (globalForStore.__foodMafiaMemoryStore && IS_SERVERLESS) {
     return globalForStore.__foodMafiaMemoryStore;
@@ -40,14 +149,29 @@ async function ensureLocalStore(): Promise<StoreSnapshot> {
   try {
     await fs.mkdir(DATA_DIR, { recursive: true });
     const raw = await fs.readFile(STORE_PATH, "utf-8");
-    const parsed = JSON.parse(raw) as StoreSnapshot;
+    const parsed = JSON.parse(raw) as Partial<StoreSnapshot>;
     const merged: StoreSnapshot = {
       ...INITIAL_SEED_DATA,
       ...parsed,
       settings: {
         ...INITIAL_SEED_DATA.settings,
         ...(parsed.settings ?? {}),
+        deliveryZones:
+          parsed.settings?.deliveryZones ?? INITIAL_SEED_DATA.settings.deliveryZones,
+        approvedCateringTypes:
+          parsed.settings?.approvedCateringTypes ??
+          INITIAL_SEED_DATA.settings.approvedCateringTypes,
       },
+      menuItems: (parsed.menuItems ?? INITIAL_SEED_DATA.menuItems).map(
+        mergeMenuItemDefaults
+      ),
+      orders: (parsed.orders ?? []).map(normalizeOrderRecord),
+      coupons: parsed.coupons ?? [],
+      riders: parsed.riders ?? [],
+      tables: parsed.tables ?? INITIAL_SEED_DATA.tables,
+      cateringEnquiries: parsed.cateringEnquiries ?? [],
+      customers: parsed.customers ?? [],
+      eventLogs: parsed.eventLogs ?? [],
     };
     globalForStore.__foodMafiaMemoryStore = merged;
     return merged;
@@ -58,7 +182,7 @@ async function ensureLocalStore(): Promise<StoreSnapshot> {
       await fs.mkdir(DATA_DIR, { recursive: true });
       await fs.writeFile(STORE_PATH, JSON.stringify(fresh, null, 2), "utf-8");
     } catch {
-      // Read-only filesystem fallback: keep in-memory store safely
+      // Read-only filesystem fallback
     }
     return fresh;
   }
@@ -70,12 +194,13 @@ async function saveLocalStore(snapshot: StoreSnapshot): Promise<void> {
     await fs.mkdir(DATA_DIR, { recursive: true });
     await fs.writeFile(STORE_PATH, JSON.stringify(snapshot, null, 2), "utf-8");
   } catch {
-    // Read-only filesystem fallback: memory store remains updated
+    // Read-only filesystem fallback
   }
 }
 
 function mapSettingsRow(row: Record<string, unknown>): RestaurantSettings {
   return {
+    ...INITIAL_SEED_DATA.settings,
     id: String(row.id ?? "default"),
     restaurantName: String(row.restaurant_name ?? "Food Mafia"),
     parentBrand: String(row.parent_brand ?? "A Unit Of Pihu Foods"),
@@ -104,13 +229,45 @@ function mapSettingsRow(row: Record<string, unknown>): RestaurantSettings {
     mapsPlusCode: String(row.maps_plus_code ?? "8XCQ+H4, Varanasi"),
     instagramUrl: String(row.instagram_url ?? ""),
     instagramVerified: Boolean(row.instagram_verified),
+    facebookUrl: String(row.facebook_url ?? ""),
+    facebookVerified: Boolean(row.facebook_verified),
     swiggyUrl: String(row.swiggy_url ?? ""),
     swiggyVerified: Boolean(row.swiggy_verified),
+    gaMeasurementId: String(row.ga_measurement_id ?? ""),
+    metaPixelId: String(row.meta_pixel_id ?? ""),
     taxRatePercent: Number(row.tax_rate_percent ?? 0),
     taxesVerified: Boolean(row.taxes_verified),
     deliveryFeeInr: Number(row.delivery_fee_inr ?? 0),
     deliveryFeeVerified: Boolean(row.delivery_fee_verified),
-    showDemoMenu: row.show_demo_menu !== undefined ? Boolean(row.show_demo_menu) : true,
+    deliveryRadiusKm: Number(row.delivery_radius_km ?? 6),
+    minOrderInr: Number(row.min_order_inr ?? 150),
+    baseDeliveryChargeInr: Number(row.base_delivery_charge_inr ?? 0),
+    perKmChargeInr: Number(row.per_km_charge_inr ?? 0),
+    deliveryZones: Array.isArray(row.delivery_zones)
+      ? (row.delivery_zones as DeliveryZone[])
+      : INITIAL_SEED_DATA.settings.deliveryZones,
+    codEnabled: Boolean(row.cod_enabled),
+    requireDeliveryOtp:
+      row.require_delivery_otp !== undefined
+        ? Boolean(row.require_delivery_otp)
+        : true,
+    onlinePaymentEnabled: false,
+    comboDiscountPercent: Number(row.combo_discount_percent ?? 0),
+    loyaltyEnabled: Boolean(row.loyalty_enabled),
+    pointsPer100Inr: Number(row.points_per_100_inr ?? 5),
+    pointValueInr: Number(row.point_value_inr ?? 1),
+    cateringEnabled:
+      row.catering_enabled !== undefined ? Boolean(row.catering_enabled) : true,
+    approvedCateringTypes: Array.isArray(row.approved_catering_types)
+      ? (row.approved_catering_types as string[])
+      : INITIAL_SEED_DATA.settings.approvedCateringTypes,
+    whatsappCloudApiEnabled: Boolean(row.whatsapp_cloud_api_enabled),
+    kitchenSoundEnabled:
+      row.kitchen_sound_enabled !== undefined
+        ? Boolean(row.kitchen_sound_enabled)
+        : true,
+    showDemoMenu:
+      row.show_demo_menu !== undefined ? Boolean(row.show_demo_menu) : true,
     promoBannerEnabled: Boolean(row.promo_banner_enabled),
     promoBannerText: String(row.promo_banner_text ?? ""),
     updatedAt: String(row.updated_at ?? new Date().toISOString()),
@@ -130,7 +287,7 @@ function mapCategoryRow(row: Record<string, unknown>): MenuCategory {
 }
 
 function mapMenuItemRow(row: Record<string, unknown>): MenuItem {
-  return {
+  return mergeMenuItemDefaults({
     id: String(row.id),
     categoryId: String(row.category_id ?? ""),
     categorySlug: String(row.category_slug ?? ""),
@@ -147,8 +304,161 @@ function mapMenuItemRow(row: Record<string, unknown>): MenuItem {
     customizationOptions: Array.isArray(row.customization_options)
       ? (row.customization_options as MenuItem["customizationOptions"])
       : [],
+    moodTags: Array.isArray(row.mood_tags)
+      ? (row.mood_tags as MoodTag[])
+      : undefined,
+    spiceLevel: row.spice_level as SpiceLevel | undefined,
+    ingredients: Array.isArray(row.ingredients)
+      ? (row.ingredients as string[])
+      : undefined,
+    allergens: Array.isArray(row.allergens)
+      ? (row.allergens as string[])
+      : undefined,
+    allergensConfirmed: Boolean(row.allergens_confirmed),
+    builderEligible:
+      row.builder_eligible !== undefined ? Boolean(row.builder_eligible) : undefined,
+    builderGroups: Array.isArray(row.builder_groups)
+      ? (row.builder_groups as MenuItem["builderGroups"])
+      : undefined,
+    comboRole: (row.combo_role ?? null) as MenuItem["comboRole"],
     sortOrder: Number(row.sort_order ?? 0),
+  });
+}
+
+function mapOrderRow(o: Record<string, unknown>): OrderRecord {
+  return normalizeOrderRecord({
+    id: String(o.id),
+    orderCode: String(o.order_code),
+    invoiceNumber: o.invoice_number ? String(o.invoice_number) : undefined,
+    customerName: String(o.customer_name),
+    customerPhone: String(o.customer_phone),
+    customerId: o.customer_id ? String(o.customer_id) : undefined,
+    orderType: o.order_type as OrderRecord["orderType"],
+    deliveryAddress: String(o.delivery_address ?? ""),
+    deliveryZoneId: o.delivery_zone_id ? String(o.delivery_zone_id) : undefined,
+    deliveryZoneName: o.delivery_zone_name
+      ? String(o.delivery_zone_name)
+      : undefined,
+    estimatedDeliveryMinutes: o.estimated_delivery_minutes
+      ? Number(o.estimated_delivery_minutes)
+      : undefined,
+    specialInstructions: String(o.special_instructions ?? ""),
+    items: (o.items ?? []) as OrderRecord["items"],
+    subtotalInr: Number(o.subtotal_inr ?? 0),
+    discountInr: Number(o.discount_inr ?? 0),
+    couponCode: o.coupon_code ? String(o.coupon_code) : undefined,
+    taxInr: Number(o.tax_inr ?? 0),
+    deliveryFeeInr: Number(o.delivery_fee_inr ?? 0),
+    totalInr: Number(o.total_inr ?? 0),
+    status: normalizeOrderStatus(String(o.status ?? "placed")),
+    paymentStatus: (o.payment_status ?? "unpaid") as PaymentStatus,
+    paymentMethod: (o.payment_method ??
+      "whatsapp_request") as OrderRecord["paymentMethod"],
+    paymentReference: o.payment_reference
+      ? String(o.payment_reference)
+      : undefined,
+    channel: (o.channel ?? "web_request") as OrderRecord["channel"],
+    assignedRiderId: o.assigned_rider_id
+      ? String(o.assigned_rider_id)
+      : undefined,
+    assignedRiderName: o.assigned_rider_name
+      ? String(o.assigned_rider_name)
+      : undefined,
+    assignedRiderPhone: o.assigned_rider_phone
+      ? String(o.assigned_rider_phone)
+      : undefined,
+    deliveryOtp: o.delivery_otp ? String(o.delivery_otp) : undefined,
+    pickedUpAt: o.picked_up_at ? String(o.picked_up_at) : undefined,
+    deliveredAt: o.delivered_at ? String(o.delivered_at) : undefined,
+    tableNumber: o.table_number ? String(o.table_number) : undefined,
+    isTestOrder: Boolean(o.is_test_order),
+    idempotencyKey: o.idempotency_key ? String(o.idempotency_key) : undefined,
+    statusHistory: Array.isArray(o.status_history)
+      ? (o.status_history as OrderRecord["statusHistory"])
+      : undefined,
+    createdAt: String(o.created_at),
+    updatedAt: String(o.updated_at),
+  });
+}
+
+function computePopularCombinations(
+  orders: OrderRecord[],
+  menuItems: MenuItem[]
+): { pairNames: [string, string]; itemIds: [string, string]; count: number }[] {
+  const validIds = new Set(menuItems.map((m) => m.id));
+  const pairCounts = new Map<
+    string,
+    { pairNames: [string, string]; itemIds: [string, string]; count: number }
+  >();
+
+  for (const order of orders) {
+    if (order.status === "cancelled" || order.items.length < 2) continue;
+    const uniqueItems = Array.from(
+      new Map(
+        order.items
+          .filter((i) => validIds.has(i.menuItemId))
+          .map((i) => [i.menuItemId, i])
+      ).values()
+    );
+    for (let i = 0; i < uniqueItems.length; i++) {
+      for (let j = i + 1; j < uniqueItems.length; j++) {
+        const a = uniqueItems[i];
+        const b = uniqueItems[j];
+        const [first, second] = a.menuItemId < b.menuItemId ? [a, b] : [b, a];
+        const key = `${first.menuItemId}::${second.menuItemId}`;
+        const existing = pairCounts.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          pairCounts.set(key, {
+            pairNames: [first.name, second.name],
+            itemIds: [first.menuItemId, second.menuItemId],
+            count: 1,
+          });
+        }
+      }
+    }
+  }
+
+  return Array.from(pairCounts.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 4);
+}
+
+export async function logRestaurantEvent(
+  eventType: RestaurantEventType,
+  payload: Record<string, unknown>
+): Promise<void> {
+  const record: EventLogRecord = {
+    id: crypto.randomUUID(),
+    eventType,
+    payload,
+    createdAt: new Date().toISOString(),
   };
+  const settings = await getRestaurantSettings();
+  await dispatchFutureAutomations(record, {
+    whatsappCloudApiEnabled: settings.whatsappCloudApiEnabled,
+  });
+
+  if (isSupabaseAdminConfigured()) {
+    try {
+      const supabase = createSupabaseAdminClient()!;
+      await supabase.from("event_logs").insert({
+        id: record.id,
+        event_type: record.eventType,
+        payload: record.payload,
+        created_at: record.createdAt,
+      });
+      return;
+    } catch {
+      // Ignore if event_logs table is not migrated yet
+    }
+  }
+
+  const store = await ensureLocalStore();
+  store.eventLogs.unshift(record);
+  if (store.eventLogs.length > 200) store.eventLogs = store.eventLogs.slice(0, 200);
+  await saveLocalStore(store);
 }
 
 export async function getPublicBootstrapData(): Promise<{
@@ -157,11 +467,16 @@ export async function getPublicBootstrapData(): Promise<{
   menuItems: MenuItem[];
   reviews: ReviewRecord[];
   gallery: GalleryItem[];
+  popularCombinations: {
+    pairNames: [string, string];
+    itemIds: [string, string];
+    count: number;
+  }[];
 }> {
   if (isSupabaseAdminConfigured()) {
     try {
       const supabase = createSupabaseAdminClient()!;
-      const [settingsRes, catsRes, itemsRes, reviewsRes, galleryRes] =
+      const [settingsRes, catsRes, itemsRes, reviewsRes, galleryRes, ordersRes] =
         await Promise.all([
           supabase
             .from("restaurant_settings")
@@ -180,6 +495,12 @@ export async function getPublicBootstrapData(): Promise<{
             .eq("status", "approved")
             .order("created_at", { ascending: false }),
           supabase.from("gallery_items").select("*").order("sort_order"),
+          supabase
+            .from("orders")
+            .select("id, order_code, status, items, created_at, updated_at")
+            .neq("status", "cancelled")
+            .order("created_at", { ascending: false })
+            .limit(100),
         ]);
 
       const settings = settingsRes.data
@@ -222,7 +543,25 @@ export async function getPublicBootstrapData(): Promise<{
             }))
           : INITIAL_SEED_DATA.gallery;
 
-      return { settings, categories, menuItems, reviews, gallery };
+      const orders = (ordersRes.data ?? []).map((o) =>
+        normalizeOrderRecord({
+          id: String(o.id),
+          orderCode: String(o.order_code),
+          status: normalizeOrderStatus(String(o.status)),
+          items: (o.items ?? []) as OrderRecord["items"],
+          createdAt: String(o.created_at),
+          updatedAt: String(o.updated_at),
+        })
+      );
+
+      return {
+        settings,
+        categories,
+        menuItems,
+        reviews,
+        gallery,
+        popularCombinations: computePopularCombinations(orders, menuItems),
+      };
     } catch (err) {
       console.error("Supabase read failed, falling back to local store:", err);
     }
@@ -239,6 +578,7 @@ export async function getPublicBootstrapData(): Promise<{
     menuItems: menuItems.sort((a, b) => a.sortOrder - b.sortOrder),
     reviews: store.reviews.filter((r) => r.status === "approved"),
     gallery: store.gallery.sort((a, b) => a.sortOrder - b.sortOrder),
+    popularCombinations: computePopularCombinations(store.orders, menuItems),
   };
 }
 
@@ -268,6 +608,7 @@ export async function updateRestaurantSettings(
     ...current,
     ...next,
     id: "default",
+    onlinePaymentEnabled: false, // Razorpay intentionally disabled at this stage
     updatedAt: new Date().toISOString(),
   };
 
@@ -296,12 +637,32 @@ export async function updateRestaurantSettings(
       maps_plus_code: merged.mapsPlusCode,
       instagram_url: merged.instagramUrl,
       instagram_verified: merged.instagramVerified,
+      facebook_url: merged.facebookUrl,
+      facebook_verified: merged.facebookVerified,
       swiggy_url: merged.swiggyUrl,
       swiggy_verified: merged.swiggyVerified,
+      ga_measurement_id: merged.gaMeasurementId,
+      meta_pixel_id: merged.metaPixelId,
       tax_rate_percent: merged.taxRatePercent,
       taxes_verified: merged.taxesVerified,
       delivery_fee_inr: merged.deliveryFeeInr,
       delivery_fee_verified: merged.deliveryFeeVerified,
+      delivery_radius_km: merged.deliveryRadiusKm,
+      min_order_inr: merged.minOrderInr,
+      base_delivery_charge_inr: merged.baseDeliveryChargeInr,
+      per_km_charge_inr: merged.perKmChargeInr,
+      delivery_zones: merged.deliveryZones,
+      cod_enabled: merged.codEnabled,
+      require_delivery_otp: merged.requireDeliveryOtp,
+      online_payment_enabled: false,
+      combo_discount_percent: merged.comboDiscountPercent,
+      loyalty_enabled: merged.loyaltyEnabled,
+      points_per_100_inr: merged.pointsPer100Inr,
+      point_value_inr: merged.pointValueInr,
+      catering_enabled: merged.cateringEnabled,
+      approved_catering_types: merged.approvedCateringTypes,
+      whatsapp_cloud_api_enabled: merged.whatsappCloudApiEnabled,
+      kitchen_sound_enabled: merged.kitchenSoundEnabled,
       show_demo_menu: merged.showDemoMenu,
       promo_banner_enabled: merged.promoBannerEnabled,
       promo_banner_text: merged.promoBannerText,
@@ -317,7 +678,9 @@ export async function updateRestaurantSettings(
   return merged;
 }
 
-export async function getAdminSnapshot(): Promise<Omit<StoreSnapshot, "localAdmin">> {
+export async function getAdminSnapshot(): Promise<
+  Omit<StoreSnapshot, "localAdmin" | "riders"> & { riders: RiderPublic[] }
+> {
   if (isSupabaseAdminConfigured()) {
     const supabase = createSupabaseAdminClient()!;
     const [
@@ -328,6 +691,12 @@ export async function getAdminSnapshot(): Promise<Omit<StoreSnapshot, "localAdmi
       resRes,
       reviewsRes,
       galleryRes,
+      couponsRes,
+      ridersRes,
+      tablesRes,
+      cateringRes,
+      customersRes,
+      eventsRes,
     ] = await Promise.all([
       supabase.from("restaurant_settings").select("*").eq("id", "default").maybeSingle(),
       supabase.from("menu_categories").select("*").order("sort_order"),
@@ -336,6 +705,12 @@ export async function getAdminSnapshot(): Promise<Omit<StoreSnapshot, "localAdmi
       supabase.from("reservations").select("*").order("created_at", { ascending: false }),
       supabase.from("reviews").select("*").order("created_at", { ascending: false }),
       supabase.from("gallery_items").select("*").order("sort_order"),
+      supabase.from("coupons").select("*").order("created_at", { ascending: false }),
+      supabase.from("riders").select("id, name, phone, vehicle, is_available").order("created_at"),
+      supabase.from("restaurant_tables").select("*").order("table_number"),
+      supabase.from("catering_enquiries").select("*").order("created_at", { ascending: false }),
+      supabase.from("customers").select("*").order("created_at", { ascending: false }),
+      supabase.from("event_logs").select("*").order("created_at", { ascending: false }).limit(50),
     ]);
 
     return {
@@ -344,24 +719,7 @@ export async function getAdminSnapshot(): Promise<Omit<StoreSnapshot, "localAdmi
         : INITIAL_SEED_DATA.settings,
       categories: (catsRes.data ?? []).map(mapCategoryRow),
       menuItems: (itemsRes.data ?? []).map(mapMenuItemRow),
-      orders: (ordersRes.data ?? []).map((o) => ({
-        id: String(o.id),
-        orderCode: String(o.order_code),
-        customerName: String(o.customer_name),
-        customerPhone: String(o.customer_phone),
-        orderType: o.order_type as OrderRecord["orderType"],
-        deliveryAddress: String(o.delivery_address ?? ""),
-        specialInstructions: String(o.special_instructions ?? ""),
-        items: (o.items ?? []) as OrderRecord["items"],
-        subtotalInr: Number(o.subtotal_inr ?? 0),
-        taxInr: Number(o.tax_inr ?? 0),
-        deliveryFeeInr: Number(o.delivery_fee_inr ?? 0),
-        totalInr: Number(o.total_inr ?? 0),
-        status: o.status as OrderStatus,
-        channel: (o.channel ?? "web_request") as OrderRecord["channel"],
-        createdAt: String(o.created_at),
-        updatedAt: String(o.updated_at),
-      })),
+      orders: (ordersRes.data ?? []).map(mapOrderRow),
       reservations: (resRes.data ?? []).map((r) => ({
         id: String(r.id),
         reservationCode: String(r.reservation_code),
@@ -396,81 +754,984 @@ export async function getAdminSnapshot(): Promise<Omit<StoreSnapshot, "localAdmi
         isPlaceholder: Boolean(g.is_placeholder),
         sortOrder: Number(g.sort_order ?? 0),
       })),
+      coupons: (couponsRes.data ?? []).map((c) => ({
+        id: String(c.id),
+        code: String(c.code),
+        description: String(c.description ?? ""),
+        discountType: c.discount_type as CouponRecord["discountType"],
+        discountValue: Number(c.discount_value),
+        minOrderInr: Number(c.min_order_inr ?? 0),
+        maxDiscountInr: Number(c.max_discount_inr ?? 0),
+        isActive: Boolean(c.is_active),
+        expiresAt: c.expires_at ? String(c.expires_at) : undefined,
+      })),
+      riders: (ridersRes.data ?? []).map((r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        phone: String(r.phone),
+        vehicle: String(r.vehicle),
+        isAvailable: Boolean(r.is_available),
+      })),
+      tables: (tablesRes.data ?? []).map((t) => ({
+        id: String(t.id),
+        tableNumber: String(t.table_number),
+        label: String(t.label),
+        seats: Number(t.seats ?? 4),
+        token: String(t.token),
+        isActive: Boolean(t.is_active),
+      })),
+      cateringEnquiries: (cateringRes.data ?? []).map(mapCateringRow),
+      customers: (customersRes.data ?? []).map(mapCustomerRow),
+      eventLogs: (eventsRes.data ?? []).map((e) => ({
+        id: String(e.id),
+        eventType: String(e.event_type),
+        payload: (e.payload ?? {}) as Record<string, unknown>,
+        createdAt: String(e.created_at),
+      })),
     };
   }
 
   const store = await ensureLocalStore();
-  const { localAdmin: _ignored, ...rest } = store;
+  const { localAdmin: _ignored, riders, ...rest } = store;
   void _ignored;
-  return rest;
+  return {
+    ...rest,
+    riders: riders.map((r) => ({
+      id: r.id,
+      name: r.name,
+      phone: r.phone,
+      vehicle: r.vehicle,
+      isAvailable: r.isAvailable,
+    })),
+  };
 }
 
-export async function createOrderRecord(
-  order: Omit<OrderRecord, "id" | "createdAt" | "updatedAt">
-): Promise<OrderRecord> {
-  const now = new Date().toISOString();
-  const id = crypto.randomUUID();
-  const record: OrderRecord = {
-    ...order,
-    id,
-    createdAt: now,
-    updatedAt: now,
+function mapCateringRow(row: Record<string, unknown>): CateringEnquiry {
+  return {
+    id: String(row.id),
+    enquiryCode: String(row.enquiry_code),
+    customerName: String(row.customer_name),
+    customerPhone: String(row.customer_phone),
+    customerEmail: String(row.customer_email ?? ""),
+    eventType: String(row.event_type),
+    eventDate: String(row.event_date),
+    eventLocation: String(row.event_location),
+    guestCount: Number(row.guest_count),
+    preferredCuisine: String(row.preferred_cuisine),
+    foodPreferences: String(row.food_preferences ?? ""),
+    estimatedBudget: String(row.estimated_budget ?? ""),
+    serviceRequirements: String(row.service_requirements ?? ""),
+    additionalInstructions: String(row.additional_instructions ?? ""),
+    status: row.status as CateringStatus,
+    quotationNumber: row.quotation_number ? String(row.quotation_number) : undefined,
+    quotationItems: Array.isArray(row.quotation_items)
+      ? (row.quotation_items as CateringQuotationLine[])
+      : [],
+    quotationTotalInr: Number(row.quotation_total_inr ?? 0),
+    advanceRequiredInr: Number(row.advance_required_inr ?? 0),
+    advancePaidInr: Number(row.advance_paid_inr ?? 0),
+    advancePaymentStatus: (row.advance_payment_status ??
+      "unpaid") as CateringEnquiry["advancePaymentStatus"],
+    staffNotes: String(row.staff_notes ?? ""),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapCustomerRow(row: Record<string, unknown>): CustomerAccount {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    phone: String(row.phone),
+    email: row.email ? String(row.email) : undefined,
+    address: row.address ? String(row.address) : undefined,
+    birthday: row.birthday ? String(row.birthday) : undefined,
+    referralCode: String(row.referral_code),
+    referredBy: row.referred_by ? String(row.referred_by) : undefined,
+    pointsBalance: Number(row.points_balance ?? 0),
+    tier: (row.tier ?? "Bronze") as CustomerAccount["tier"],
+    createdAt: String(row.created_at),
+  };
+}
+
+// Coupon Validation & CRUD
+export async function validateCoupon(
+  rawCode: string,
+  subtotalInr: number
+): Promise<{ valid: boolean; discountInr: number; coupon?: CouponRecord; reason?: string }> {
+  const code = rawCode.trim().toUpperCase();
+  if (!code) return { valid: false, discountInr: 0, reason: "Enter a coupon code." };
+
+  let coupon: CouponRecord | undefined;
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("coupons")
+      .select("*")
+      .eq("code", code)
+      .maybeSingle();
+    if (data) {
+      coupon = {
+        id: String(data.id),
+        code: String(data.code),
+        description: String(data.description ?? ""),
+        discountType: data.discount_type as CouponRecord["discountType"],
+        discountValue: Number(data.discount_value),
+        minOrderInr: Number(data.min_order_inr ?? 0),
+        maxDiscountInr: Number(data.max_discount_inr ?? 0),
+        isActive: Boolean(data.is_active),
+        expiresAt: data.expires_at ? String(data.expires_at) : undefined,
+      };
+    }
+  } else {
+    const store = await ensureLocalStore();
+    coupon = store.coupons.find((c) => c.code.toUpperCase() === code);
+  }
+
+  if (!coupon || !coupon.isActive) {
+    return { valid: false, discountInr: 0, reason: "Coupon code is invalid or inactive." };
+  }
+  if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < Date.now()) {
+    return { valid: false, discountInr: 0, reason: "This coupon has expired." };
+  }
+  if (subtotalInr < coupon.minOrderInr) {
+    return {
+      valid: false,
+      discountInr: 0,
+      reason: `Minimum subtotal of ₹${coupon.minOrderInr} required.`,
+    };
+  }
+
+  let discount =
+    coupon.discountType === "percent"
+      ? Math.round((subtotalInr * coupon.discountValue) / 100)
+      : coupon.discountValue;
+  if (coupon.maxDiscountInr > 0) {
+    discount = Math.min(discount, coupon.maxDiscountInr);
+  }
+  discount = Math.min(discount, subtotalInr);
+
+  return { valid: true, discountInr: discount, coupon };
+}
+
+export async function upsertCoupon(
+  coupon: Omit<CouponRecord, "id"> & { id?: string }
+): Promise<CouponRecord> {
+  const record: CouponRecord = {
+    ...coupon,
+    id: coupon.id || crypto.randomUUID(),
+    code: coupon.code.trim().toUpperCase(),
   };
 
   if (isSupabaseAdminConfigured()) {
     const supabase = createSupabaseAdminClient()!;
-    const { error } = await supabase.from("orders").insert({
+    const { error } = await supabase.from("coupons").upsert({
       id: record.id,
-      order_code: record.orderCode,
-      customer_name: record.customerName,
-      customer_phone: record.customerPhone,
-      order_type: record.orderType,
-      delivery_address: record.deliveryAddress,
-      special_instructions: record.specialInstructions,
-      items: record.items,
-      subtotal_inr: record.subtotalInr,
-      tax_inr: record.taxInr,
-      delivery_fee_inr: record.deliveryFeeInr,
-      total_inr: record.totalInr,
-      status: record.status,
-      channel: record.channel,
-      created_at: record.createdAt,
-      updated_at: record.updatedAt,
+      code: record.code,
+      description: record.description,
+      discount_type: record.discountType,
+      discount_value: record.discountValue,
+      min_order_inr: record.minOrderInr,
+      max_discount_inr: record.maxDiscountInr,
+      is_active: record.isActive,
+      expires_at: record.expiresAt || null,
     });
     if (error) throw new Error(error.message);
     return record;
   }
 
   const store = await ensureLocalStore();
-  store.orders.unshift(record);
+  const idx = store.coupons.findIndex(
+    (c) => c.id === record.id || c.code === record.code
+  );
+  if (idx >= 0) store.coupons[idx] = record;
+  else store.coupons.unshift(record);
   await saveLocalStore(store);
   return record;
 }
 
-export async function updateOrderStatus(
-  id: string,
-  status: OrderStatus
-): Promise<void> {
-  const now = new Date().toISOString();
+export async function deleteCoupon(id: string): Promise<void> {
   if (isSupabaseAdminConfigured()) {
     const supabase = createSupabaseAdminClient()!;
-    const { error } = await supabase
-      .from("orders")
-      .update({ status, updated_at: now })
-      .eq("id", id);
-    if (error) throw new Error(error.message);
+    await supabase.from("coupons").delete().eq("id", id);
     return;
+  }
+  const store = await ensureLocalStore();
+  store.coupons = store.coupons.filter((c) => c.id !== id);
+  await saveLocalStore(store);
+}
+
+// Orders, Tracking, Kitchen & Delivery
+export async function findOrderByIdempotencyKey(
+  key: string
+): Promise<OrderRecord | null> {
+  if (!key) return null;
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("orders")
+      .select("*")
+      .eq("idempotency_key", key)
+      .maybeSingle();
+    return data ? mapOrderRow(data) : null;
+  }
+  const store = await ensureLocalStore();
+  return store.orders.find((o) => o.idempotencyKey === key) ?? null;
+}
+
+export async function createOrderRecord(
+  order: Omit<
+    OrderRecord,
+    "id" | "invoiceNumber" | "statusHistory" | "createdAt" | "updatedAt"
+  >
+): Promise<OrderRecord> {
+  const now = new Date().toISOString();
+  const id = crypto.randomUUID();
+  const invoiceNumber = `INV-${order.orderCode.replace("FM-", "")}`;
+  const record = normalizeOrderRecord({
+    ...order,
+    id,
+    invoiceNumber,
+    statusHistory: [
+      {
+        status: order.status,
+        timestamp: now,
+        note: "Order submitted to Food Mafia",
+      },
+    ],
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { error } = await supabase.from("orders").insert({
+      id: record.id,
+      order_code: record.orderCode,
+      invoice_number: record.invoiceNumber,
+      customer_name: record.customerName,
+      customer_phone: record.customerPhone,
+      customer_id: record.customerId || null,
+      order_type: record.orderType,
+      delivery_address: record.deliveryAddress,
+      delivery_zone_id: record.deliveryZoneId || null,
+      delivery_zone_name: record.deliveryZoneName || null,
+      estimated_delivery_minutes: record.estimatedDeliveryMinutes || null,
+      special_instructions: record.specialInstructions,
+      items: record.items,
+      subtotal_inr: record.subtotalInr,
+      discount_inr: record.discountInr,
+      coupon_code: record.couponCode || null,
+      tax_inr: record.taxInr,
+      delivery_fee_inr: record.deliveryFeeInr,
+      total_inr: record.totalInr,
+      status: record.status,
+      payment_status: record.paymentStatus,
+      payment_method: record.paymentMethod,
+      channel: record.channel,
+      delivery_otp: record.deliveryOtp || null,
+      table_number: record.tableNumber || null,
+      is_test_order: Boolean(record.isTestOrder),
+      idempotency_key: record.idempotencyKey || null,
+      status_history: record.statusHistory,
+      created_at: record.createdAt,
+      updated_at: record.updatedAt,
+    });
+    if (error) throw new Error(error.message);
+  } else {
+    const store = await ensureLocalStore();
+    store.orders.unshift(record);
+    await saveLocalStore(store);
+  }
+
+  await logRestaurantEvent("order.placed", {
+    orderCode: record.orderCode,
+    orderType: record.orderType,
+    totalInr: record.totalInr,
+  });
+
+  return record;
+}
+
+export async function getOrderByCode(
+  orderCode: string
+): Promise<OrderRecord | null> {
+  const normalized = orderCode.trim().toUpperCase();
+  if (!normalized) return null;
+
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("orders")
+      .select("*")
+      .eq("order_code", normalized)
+      .maybeSingle();
+    return data ? mapOrderRow(data) : null;
+  }
+  const store = await ensureLocalStore();
+  return (
+    store.orders.find((o) => o.orderCode.toUpperCase() === normalized) ?? null
+  );
+}
+
+export async function getOrdersByPhone(phone: string): Promise<OrderRecord[]> {
+  const digits = phone.replace(/\D/g, "").slice(-10);
+  if (digits.length < 10) return [];
+
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("orders")
+      .select("*")
+      .ilike("customer_phone", `%${digits}`)
+      .order("created_at", { ascending: false })
+      .limit(25);
+    return (data ?? []).map(mapOrderRow);
+  }
+  const store = await ensureLocalStore();
+  return store.orders.filter(
+    (o) => o.customerPhone.replace(/\D/g, "").slice(-10) === digits
+  );
+}
+
+export async function getKitchenOrders(): Promise<KitchenOrderView[]> {
+  const orders = isSupabaseAdminConfigured()
+    ? await (async () => {
+        const supabase = createSupabaseAdminClient()!;
+        const { data } = await supabase
+          .from("orders")
+          .select(
+            "id, order_code, order_type, table_number, status, special_instructions, items, created_at, updated_at"
+          )
+          .neq("status", "cancelled")
+          .order("created_at", { ascending: false })
+          .limit(60);
+        return (data ?? []).map((o) =>
+          normalizeOrderRecord({
+            id: String(o.id),
+            orderCode: String(o.order_code),
+            orderType: o.order_type as OrderRecord["orderType"],
+            tableNumber: o.table_number ? String(o.table_number) : undefined,
+            status: normalizeOrderStatus(String(o.status)),
+            specialInstructions: String(o.special_instructions ?? ""),
+            items: (o.items ?? []) as OrderRecord["items"],
+            createdAt: String(o.created_at),
+            updatedAt: String(o.updated_at),
+          })
+        );
+      })()
+    : (await ensureLocalStore()).orders.filter((o) => o.status !== "cancelled");
+
+  return orders.map((o) => ({
+    id: o.id,
+    orderCode: o.orderCode,
+    orderType: o.orderType,
+    tableNumber: o.tableNumber,
+    status: o.status,
+    specialInstructions: o.specialInstructions,
+    items: o.items.map((item) => ({
+      name: item.name,
+      quantity: item.quantity,
+      selectedOptions: item.selectedOptions.map((opt) => ({ label: opt.label })),
+      specialInstructions: item.specialInstructions,
+    })),
+    createdAt: o.createdAt,
+    updatedAt: o.updatedAt,
+  }));
+}
+
+export async function updateOrderAdmin(
+  id: string,
+  patch: {
+    status?: OrderStatus;
+    paymentStatus?: PaymentStatus;
+    paymentReference?: string;
+    assignedRiderId?: string;
+    note?: string;
+  }
+): Promise<OrderRecord | null> {
+  const now = new Date().toISOString();
+  const settings = await getRestaurantSettings();
+
+  let current: OrderRecord | null = null;
+  let assignedRider: RiderPublic | null = null;
+
+  if (patch.assignedRiderId) {
+    const riders = await getRidersPublic();
+    assignedRider = riders.find((r) => r.id === patch.assignedRiderId) ?? null;
+  }
+
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("orders")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+    if (!data) return null;
+    current = mapOrderRow(data);
+
+    const nextStatus = patch.status ?? current.status;
+    const history = [...current.statusHistory];
+    if (patch.status && patch.status !== current.status) {
+      history.push({ status: patch.status, timestamp: now, note: patch.note });
+    }
+
+    const updatePayload: Record<string, unknown> = {
+      status: nextStatus,
+      status_history: history,
+      updated_at: now,
+    };
+    if (patch.paymentStatus) updatePayload.payment_status = patch.paymentStatus;
+    if (patch.paymentReference !== undefined)
+      updatePayload.payment_reference = patch.paymentReference;
+    if (assignedRider) {
+      updatePayload.assigned_rider_id = assignedRider.id;
+      updatePayload.assigned_rider_name = assignedRider.name;
+      updatePayload.assigned_rider_phone = assignedRider.phone;
+      if (!current.deliveryOtp && settings.requireDeliveryOtp) {
+        updatePayload.delivery_otp = generateDeliveryOtp();
+      }
+    }
+    if (nextStatus === "out_for_delivery" && !current.pickedUpAt) {
+      updatePayload.picked_up_at = now;
+    }
+    if (nextStatus === "delivered") {
+      updatePayload.delivered_at = now;
+    }
+
+    const { data: updated, error } = await supabase
+      .from("orders")
+      .update(updatePayload)
+      .eq("id", id)
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    current = mapOrderRow(updated);
+  } else {
+    const store = await ensureLocalStore();
+    const target = store.orders.find((o) => o.id === id);
+    if (!target) return null;
+
+    if (patch.status && patch.status !== target.status) {
+      target.status = patch.status;
+      target.statusHistory.push({
+        status: patch.status,
+        timestamp: now,
+        note: patch.note,
+      });
+      if (patch.status === "out_for_delivery" && !target.pickedUpAt) {
+        target.pickedUpAt = now;
+      }
+      if (patch.status === "delivered") {
+        target.deliveredAt = now;
+      }
+    }
+    if (patch.paymentStatus) target.paymentStatus = patch.paymentStatus;
+    if (patch.paymentReference !== undefined) {
+      target.paymentReference = patch.paymentReference;
+    }
+    if (assignedRider) {
+      target.assignedRiderId = assignedRider.id;
+      target.assignedRiderName = assignedRider.name;
+      target.assignedRiderPhone = assignedRider.phone;
+      if (!target.deliveryOtp && settings.requireDeliveryOtp) {
+        target.deliveryOtp = generateDeliveryOtp();
+      }
+    }
+    target.updatedAt = now;
+    await saveLocalStore(store);
+    current = target;
+  }
+
+  if (patch.status) {
+    await logRestaurantEvent("order.status_changed", {
+      orderCode: current.orderCode,
+      status: current.status,
+    });
+  }
+  return current;
+}
+
+// Riders
+export async function getRidersPublic(): Promise<RiderPublic[]> {
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("riders")
+      .select("id, name, phone, vehicle, is_available")
+      .order("created_at");
+    return (data ?? []).map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      phone: String(r.phone),
+      vehicle: String(r.vehicle),
+      isAvailable: Boolean(r.is_available),
+    }));
+  }
+  const store = await ensureLocalStore();
+  return store.riders.map((r) => ({
+    id: r.id,
+    name: r.name,
+    phone: r.phone,
+    vehicle: r.vehicle,
+    isAvailable: r.isAvailable,
+  }));
+}
+
+export async function getRiderByPhone(phone: string): Promise<RiderRecord | null> {
+  const digits = phone.replace(/\D/g, "").slice(-10);
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("riders")
+      .select("*")
+      .ilike("phone", `%${digits}`)
+      .maybeSingle();
+    if (!data) return null;
+    return {
+      id: String(data.id),
+      name: String(data.name),
+      phone: String(data.phone),
+      vehicle: String(data.vehicle),
+      isAvailable: Boolean(data.is_available),
+      accessPinHash: String(data.access_pin_hash),
+      createdAt: String(data.created_at),
+    };
+  }
+  const store = await ensureLocalStore();
+  return (
+    store.riders.find(
+      (r) => r.phone.replace(/\D/g, "").slice(-10) === digits
+    ) ?? null
+  );
+}
+
+export async function upsertRider(rider: {
+  id?: string;
+  name: string;
+  phone: string;
+  vehicle: string;
+  isAvailable: boolean;
+  accessPinHash?: string;
+}): Promise<RiderPublic> {
+  const id = rider.id || crypto.randomUUID();
+  const now = new Date().toISOString();
+
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const payload: Record<string, unknown> = {
+      id,
+      name: rider.name,
+      phone: rider.phone,
+      vehicle: rider.vehicle,
+      is_available: rider.isAvailable,
+    };
+    if (rider.accessPinHash) payload.access_pin_hash = rider.accessPinHash;
+    const { error } = await supabase.from("riders").upsert(payload);
+    if (error) throw new Error(error.message);
+    return {
+      id,
+      name: rider.name,
+      phone: rider.phone,
+      vehicle: rider.vehicle,
+      isAvailable: rider.isAvailable,
+    };
   }
 
   const store = await ensureLocalStore();
-  const target = store.orders.find((o) => o.id === id);
-  if (target) {
-    target.status = status;
-    target.updatedAt = now;
-    await saveLocalStore(store);
+  const idx = store.riders.findIndex((r) => r.id === id);
+  if (idx >= 0) {
+    store.riders[idx] = {
+      ...store.riders[idx],
+      name: rider.name,
+      phone: rider.phone,
+      vehicle: rider.vehicle,
+      isAvailable: rider.isAvailable,
+      ...(rider.accessPinHash ? { accessPinHash: rider.accessPinHash } : {}),
+    };
+  } else {
+    store.riders.push({
+      id,
+      name: rider.name,
+      phone: rider.phone,
+      vehicle: rider.vehicle,
+      isAvailable: rider.isAvailable,
+      accessPinHash: rider.accessPinHash ?? "",
+      createdAt: now,
+    });
   }
+  await saveLocalStore(store);
+  return {
+    id,
+    name: rider.name,
+    phone: rider.phone,
+    vehicle: rider.vehicle,
+    isAvailable: rider.isAvailable,
+  };
 }
 
+export async function getRiderAssignedOrders(
+  riderId: string
+): Promise<OrderRecord[]> {
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("orders")
+      .select("*")
+      .eq("assigned_rider_id", riderId)
+      .order("created_at", { ascending: false });
+    return (data ?? []).map(mapOrderRow);
+  }
+  const store = await ensureLocalStore();
+  return store.orders.filter((o) => o.assignedRiderId === riderId);
+}
+
+// Tables & QR Ordering
+export async function getTables(): Promise<RestaurantTable[]> {
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("restaurant_tables")
+      .select("*")
+      .order("table_number");
+    return (data ?? []).map((t) => ({
+      id: String(t.id),
+      tableNumber: String(t.table_number),
+      label: String(t.label),
+      seats: Number(t.seats ?? 4),
+      token: String(t.token),
+      isActive: Boolean(t.is_active),
+    }));
+  }
+  const store = await ensureLocalStore();
+  return store.tables;
+}
+
+export async function verifyTableToken(
+  tableNumber: string,
+  token: string
+): Promise<RestaurantTable | null> {
+  const tables = await getTables();
+  return (
+    tables.find(
+      (t) =>
+        t.isActive &&
+        t.tableNumber.toLowerCase() === tableNumber.trim().toLowerCase() &&
+        t.token === token.trim()
+    ) ?? null
+  );
+}
+
+export async function upsertTable(table: {
+  id?: string;
+  tableNumber: string;
+  label: string;
+  seats: number;
+  isActive: boolean;
+}): Promise<RestaurantTable> {
+  const id = table.id || `tbl-${table.tableNumber}`;
+  const token = `FM-T${table.tableNumber}-${Math.random()
+    .toString(36)
+    .slice(2, 6)
+    .toUpperCase()}`;
+
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data: existing } = await supabase
+      .from("restaurant_tables")
+      .select("token")
+      .eq("id", id)
+      .maybeSingle();
+    const finalToken = existing?.token ? String(existing.token) : token;
+    const { error } = await supabase.from("restaurant_tables").upsert({
+      id,
+      table_number: table.tableNumber,
+      label: table.label,
+      seats: table.seats,
+      token: finalToken,
+      is_active: table.isActive,
+    });
+    if (error) throw new Error(error.message);
+    return { ...table, id, token: finalToken };
+  }
+
+  const store = await ensureLocalStore();
+  const idx = store.tables.findIndex(
+    (t) => t.id === id || t.tableNumber === table.tableNumber
+  );
+  const record: RestaurantTable = {
+    id: idx >= 0 ? store.tables[idx].id : id,
+    tableNumber: table.tableNumber,
+    label: table.label,
+    seats: table.seats,
+    token: idx >= 0 ? store.tables[idx].token : token,
+    isActive: table.isActive,
+  };
+  if (idx >= 0) store.tables[idx] = record;
+  else store.tables.push(record);
+  await saveLocalStore(store);
+  return record;
+}
+
+// Luxury Catering Enquiries & Quotations
+export async function createCateringEnquiry(
+  input: Omit<
+    CateringEnquiry,
+    | "id"
+    | "enquiryCode"
+    | "status"
+    | "quotationItems"
+    | "quotationTotalInr"
+    | "advanceRequiredInr"
+    | "advancePaidInr"
+    | "advancePaymentStatus"
+    | "staffNotes"
+    | "createdAt"
+    | "updatedAt"
+  >
+): Promise<CateringEnquiry> {
+  const now = new Date().toISOString();
+  const record: CateringEnquiry = {
+    ...input,
+    id: crypto.randomUUID(),
+    enquiryCode: generateShortCode("CAT"),
+    status: "enquiry_received",
+    quotationItems: [],
+    quotationTotalInr: 0,
+    advanceRequiredInr: 0,
+    advancePaidInr: 0,
+    advancePaymentStatus: "unpaid",
+    staffNotes: "",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { error } = await supabase.from("catering_enquiries").insert({
+      id: record.id,
+      enquiry_code: record.enquiryCode,
+      customer_name: record.customerName,
+      customer_phone: record.customerPhone,
+      customer_email: record.customerEmail || "",
+      event_type: record.eventType,
+      event_date: record.eventDate,
+      event_location: record.eventLocation,
+      guest_count: record.guestCount,
+      preferred_cuisine: record.preferredCuisine,
+      food_preferences: record.foodPreferences,
+      estimated_budget: record.estimatedBudget,
+      service_requirements: record.serviceRequirements,
+      additional_instructions: record.additionalInstructions,
+      status: record.status,
+      created_at: record.createdAt,
+      updated_at: record.updatedAt,
+    });
+    if (error) throw new Error(error.message);
+  } else {
+    const store = await ensureLocalStore();
+    store.cateringEnquiries.unshift(record);
+    await saveLocalStore(store);
+  }
+
+  await logRestaurantEvent("catering.enquiry_received", {
+    enquiryCode: record.enquiryCode,
+    eventType: record.eventType,
+    guestCount: record.guestCount,
+  });
+
+  return record;
+}
+
+export async function updateCateringEnquiry(
+  id: string,
+  patch: {
+    status?: CateringStatus;
+    quotationItems?: CateringQuotationLine[];
+    advanceRequiredInr?: number;
+    advancePaidInr?: number;
+    advancePaymentStatus?: "unpaid" | "recorded_offline";
+    staffNotes?: string;
+  }
+): Promise<CateringEnquiry | null> {
+  const now = new Date().toISOString();
+
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data: existing } = await supabase
+      .from("catering_enquiries")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+    if (!existing) return null;
+
+    const current = mapCateringRow(existing);
+    const items = patch.quotationItems ?? current.quotationItems;
+    const total = items.reduce(
+      (sum, line) => sum + line.quantity * line.unitPriceInr,
+      0
+    );
+    const quotationNumber =
+      current.quotationNumber ||
+      (items.length > 0 ? `QT-${current.enquiryCode.replace("CAT-", "")}` : undefined);
+
+    const { data: updated, error } = await supabase
+      .from("catering_enquiries")
+      .update({
+        status: patch.status ?? current.status,
+        quotation_number: quotationNumber || null,
+        quotation_items: items,
+        quotation_total_inr: total,
+        advance_required_inr:
+          patch.advanceRequiredInr ?? current.advanceRequiredInr,
+        advance_paid_inr: patch.advancePaidInr ?? current.advancePaidInr,
+        advance_payment_status:
+          patch.advancePaymentStatus ?? current.advancePaymentStatus,
+        staff_notes: patch.staffNotes ?? current.staffNotes,
+        updated_at: now,
+      })
+      .eq("id", id)
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    return mapCateringRow(updated);
+  }
+
+  const store = await ensureLocalStore();
+  const target = store.cateringEnquiries.find((c) => c.id === id);
+  if (!target) return null;
+
+  if (patch.status) target.status = patch.status;
+  if (patch.quotationItems) {
+    target.quotationItems = patch.quotationItems;
+    target.quotationTotalInr = patch.quotationItems.reduce(
+      (sum, l) => sum + l.quantity * l.unitPriceInr,
+      0
+    );
+    if (!target.quotationNumber && patch.quotationItems.length > 0) {
+      target.quotationNumber = `QT-${target.enquiryCode.replace("CAT-", "")}`;
+    }
+  }
+  if (patch.advanceRequiredInr !== undefined)
+    target.advanceRequiredInr = patch.advanceRequiredInr;
+  if (patch.advancePaidInr !== undefined)
+    target.advancePaidInr = patch.advancePaidInr;
+  if (patch.advancePaymentStatus)
+    target.advancePaymentStatus = patch.advancePaymentStatus;
+  if (patch.staffNotes !== undefined) target.staffNotes = patch.staffNotes;
+  target.updatedAt = now;
+  await saveLocalStore(store);
+
+  if (patch.status === "quotation_sent") {
+    await logRestaurantEvent("catering.quotation_sent", {
+      enquiryCode: target.enquiryCode,
+      quotationTotalInr: target.quotationTotalInr,
+    });
+  }
+  return target;
+}
+
+// Customer Accounts & Mafia Club Loyalty
+export async function getCustomerByPhone(
+  phone: string
+): Promise<CustomerAccount | null> {
+  const digits = phone.replace(/\D/g, "").slice(-10);
+  if (digits.length < 10) return null;
+
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("customers")
+      .select("*")
+      .ilike("phone", `%${digits}`)
+      .maybeSingle();
+    return data ? mapCustomerRow(data) : null;
+  }
+  const store = await ensureLocalStore();
+  return (
+    store.customers.find(
+      (c) => c.phone.replace(/\D/g, "").slice(-10) === digits
+    ) ?? null
+  );
+}
+
+export async function upsertCustomerAccount(input: {
+  name: string;
+  phone: string;
+  email?: string;
+  address?: string;
+  birthday?: string;
+  referredBy?: string;
+}): Promise<CustomerAccount> {
+  const existing = await getCustomerByPhone(input.phone);
+  if (existing) {
+    if (isSupabaseAdminConfigured()) {
+      const supabase = createSupabaseAdminClient()!;
+      const { data, error } = await supabase
+        .from("customers")
+        .update({
+          name: input.name || existing.name,
+          email: input.email ?? existing.email ?? "",
+          address: input.address ?? existing.address ?? "",
+          birthday: input.birthday || existing.birthday || null,
+        })
+        .eq("id", existing.id)
+        .select("*")
+        .single();
+      if (error) throw new Error(error.message);
+      return mapCustomerRow(data);
+    }
+    const store = await ensureLocalStore();
+    const target = store.customers.find((c) => c.id === existing.id)!;
+    target.name = input.name || target.name;
+    if (input.email !== undefined) target.email = input.email;
+    if (input.address !== undefined) target.address = input.address;
+    if (input.birthday !== undefined) target.birthday = input.birthday;
+    await saveLocalStore(store);
+    return target;
+  }
+
+  const record: CustomerAccount = {
+    id: crypto.randomUUID(),
+    name: input.name,
+    phone: input.phone.trim(),
+    email: input.email,
+    address: input.address,
+    birthday: input.birthday,
+    referralCode: generateShortCode("MAFIA"),
+    referredBy: input.referredBy,
+    pointsBalance: 0,
+    tier: "Bronze",
+    createdAt: new Date().toISOString(),
+  };
+
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { error } = await supabase.from("customers").insert({
+      id: record.id,
+      name: record.name,
+      phone: record.phone,
+      email: record.email || "",
+      address: record.address || "",
+      birthday: record.birthday || null,
+      referral_code: record.referralCode,
+      referred_by: record.referredBy || null,
+      points_balance: 0,
+      tier: "Bronze",
+      created_at: record.createdAt,
+    });
+    if (error) throw new Error(error.message);
+    return record;
+  }
+
+  const store = await ensureLocalStore();
+  store.customers.unshift(record);
+  await saveLocalStore(store);
+  return record;
+}
+
+// Reservations, Reviews, Menu Items, Categories
 export async function createReservationRecord(
   reservation: Omit<ReservationRecord, "id" | "createdAt" | "updatedAt">
 ): Promise<ReservationRecord> {
@@ -499,12 +1760,18 @@ export async function createReservationRecord(
       updated_at: record.updatedAt,
     });
     if (error) throw new Error(error.message);
-    return record;
+  } else {
+    const store = await ensureLocalStore();
+    store.reservations.unshift(record);
+    await saveLocalStore(store);
   }
 
-  const store = await ensureLocalStore();
-  store.reservations.unshift(record);
-  await saveLocalStore(store);
+  await logRestaurantEvent("reservation.requested", {
+    reservationCode: record.reservationCode,
+    date: record.reservationDate,
+    guests: record.guestCount,
+  });
+
   return record;
 }
 
@@ -562,12 +1829,13 @@ export async function createReviewRecord(
       created_at: record.createdAt,
     });
     if (error) throw new Error(error.message);
-    return record;
+  } else {
+    const store = await ensureLocalStore();
+    store.reviews.unshift(record);
+    await saveLocalStore(store);
   }
 
-  const store = await ensureLocalStore();
-  store.reviews.unshift(record);
-  await saveLocalStore(store);
+  await logRestaurantEvent("feedback.submitted", { rating: record.rating });
   return record;
 }
 
@@ -622,23 +1890,13 @@ export async function upsertMenuItem(
       .eq("slug", item.categorySlug)
       .maybeSingle();
 
-    const record: MenuItem = {
+    const record: MenuItem = mergeMenuItemDefaults({
+      ...item,
       id,
       categoryId: cat?.id ? String(cat.id) : "",
-      categorySlug: item.categorySlug,
-      name: item.name,
       slug,
-      description: item.description,
-      priceInr: item.priceInr,
-      isVeg: item.isVeg,
-      isAvailable: item.isAvailable,
-      isKnownDish: item.isKnownDish,
-      isVerified: item.isVerified,
-      isDemo: item.isDemo,
-      imageUrl: item.imageUrl,
-      customizationOptions: item.customizationOptions,
       sortOrder: item.sortOrder ?? 99,
-    };
+    });
 
     const { error } = await supabase.from("menu_items").upsert({
       id: record.id,
@@ -655,6 +1913,14 @@ export async function upsertMenuItem(
       is_demo: record.isDemo,
       image_url: record.imageUrl,
       customization_options: record.customizationOptions,
+      mood_tags: record.moodTags,
+      spice_level: record.spiceLevel,
+      ingredients: record.ingredients,
+      allergens: record.allergens,
+      allergens_confirmed: record.allergensConfirmed,
+      builder_eligible: record.builderEligible,
+      builder_groups: record.builderGroups,
+      combo_role: record.comboRole,
       sort_order: record.sortOrder,
       updated_at: new Date().toISOString(),
     });
@@ -666,34 +1932,20 @@ export async function upsertMenuItem(
   const cat = store.categories.find((c) => c.slug === item.categorySlug);
   const existingIndex = store.menuItems.findIndex((m) => m.id === id);
 
-  const record: MenuItem = {
+  const record: MenuItem = mergeMenuItemDefaults({
+    ...item,
     id,
     categoryId: cat?.id ?? "",
-    categorySlug: item.categorySlug,
-    name: item.name,
-    slug:
-      existingIndex >= 0 ? store.menuItems[existingIndex].slug : slug,
-    description: item.description,
-    priceInr: item.priceInr,
-    isVeg: item.isVeg,
-    isAvailable: item.isAvailable,
-    isKnownDish: item.isKnownDish,
-    isVerified: item.isVerified,
-    isDemo: item.isDemo,
-    imageUrl: item.imageUrl,
-    customizationOptions: item.customizationOptions,
+    slug: existingIndex >= 0 ? store.menuItems[existingIndex].slug : slug,
     sortOrder:
       item.sortOrder ??
       (existingIndex >= 0
         ? store.menuItems[existingIndex].sortOrder
         : store.menuItems.length + 1),
-  };
+  });
 
-  if (existingIndex >= 0) {
-    store.menuItems[existingIndex] = record;
-  } else {
-    store.menuItems.push(record);
-  }
+  if (existingIndex >= 0) store.menuItems[existingIndex] = record;
+  else store.menuItems.push(record);
   await saveLocalStore(store);
   return record;
 }
@@ -754,15 +2006,13 @@ export async function upsertCategory(category: {
     name: category.name,
     slug,
     description: category.description ?? "",
-    sortOrder: idx >= 0 ? store.categories[idx].sortOrder : store.categories.length + 1,
+    sortOrder:
+      idx >= 0 ? store.categories[idx].sortOrder : store.categories.length + 1,
     isActive: category.isActive ?? true,
     isConfirmed: category.isConfirmed ?? true,
   };
-  if (idx >= 0) {
-    store.categories[idx] = record;
-  } else {
-    store.categories.push(record);
-  }
+  if (idx >= 0) store.categories[idx] = record;
+  else store.categories.push(record);
   await saveLocalStore(store);
   return record;
 }
@@ -775,7 +2025,7 @@ export async function getLocalAdminRecord() {
 export async function setLocalAdminRecord(admin: {
   email: string;
   passwordHash: string;
-  role: "owner" | "manager";
+  role: "owner" | "manager" | "kitchen";
 }) {
   const store = await ensureLocalStore();
   store.localAdmin = admin;

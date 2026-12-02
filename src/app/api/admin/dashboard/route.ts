@@ -4,7 +4,7 @@ import { getAdminSnapshot } from "@/lib/data-store";
 
 export async function GET() {
   const admin = await getAuthenticatedAdmin();
-  if (!admin) {
+  if (!admin || admin.role === "kitchen") {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

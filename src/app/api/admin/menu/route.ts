@@ -18,7 +18,7 @@ const categorySchema = z.object({
 
 export async function POST(req: NextRequest) {
   const admin = await getAuthenticatedAdmin();
-  if (!admin) {
+  if (!admin || admin.role === "kitchen") {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -57,7 +57,7 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   const admin = await getAuthenticatedAdmin();
-  if (!admin) {
+  if (!admin || admin.role === "kitchen") {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

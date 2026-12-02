@@ -1,0 +1,410 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { motion } from "framer-motion";
+import {
+  CheckCircle2,
+  Clock,
+  FileText,
+  Package,
+  Phone,
+  RefreshCw,
+  Search,
+  Truck,
+  Utensils,
+} from "lucide-react";
+import { OrderRecord, OrderStatus } from "@/types/restaurant";
+import { formatInr, ORDER_STAGE_LABELS } from "@/lib/utils";
+
+const STAGES: { status: OrderStatus; label: string; icon: React.ElementType }[] = [
+  { status: "placed", label: "Order Placed", icon: Clock },
+  { status: "accepted", label: "Order Accepted", icon: CheckCircle2 },
+  { status: "preparing", label: "Preparing Your Food", icon: Utensils },
+  { status: "packed_ready", label: "Packed & Ready", icon: Package },
+  { status: "out_for_delivery", label: "Out for Delivery", icon: Truck },
+  { status: "delivered", label: "Delivered", icon: CheckCircle2 },
+];
+
+export function OrderTrackerClient({
+  initialOrder,
+  initialCode = "",
+}: {
+  initialOrder: OrderRecord | null;
+  initialCode?: string;
+}) {
+  const [query, setQuery] = useState(initialCode);
+  const [phoneQuery, setPhoneQuery] = useState("");
+  const [order, setOrder] = useState<OrderRecord | null>(initialOrder);
+  const [historyOrders, setHistoryOrders] = useState<OrderRecord[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+
+  const fetchByCode = useCallback(async (code: string) => {
+    if (!code.trim()) return;
+    setLoading(true);
+    setErrorMsg("");
+    try {
+      const res = await fetch(
+        `/api/orders/track?code=${encodeURIComponent(code.trim())}`
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Order not found");
+      setOrder(data.order);
+    } catch (err) {
+      setOrder(null);
+      setErrorMsg(err instanceof Error ? err.message : "Order not found");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const fetchByPhone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!phoneQuery.trim()) return;
+    setLoading(true);
+    setErrorMsg("");
+    try {
+      const res = await fetch(
+        `/api/orders/track?phone=${encodeURIComponent(phoneQuery.trim())}`
+      );
+      const data = await res.json();
+      setHistoryOrders(data.orders ?? []);
+      if ((data.orders ?? []).length === 0) {
+        setErrorMsg("No orders found for that phone number.");
+      }
+    } catch {
+      setErrorMsg("Unable to look up order history.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Live backend polling every 12s while tracking an active order
+  useEffect(() => {
+    if (!order || order.status === "delivered" || order.status === "cancelled") {
+      return;
+    }
+    const interval = setInterval(() => {
+      fetch(`/api/orders/track?code=${encodeURIComponent(order.orderCode)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.order) setOrder(data.order);
+        })
+        .catch(() => {});
+    }, 12_000);
+    return () => clearInterval(interval);
+  }, [order]);
+
+  const activeStageIndex = order
+    ? STAGES.findIndex((s) => s.status === order.status)
+    : -1;
+
+  return (
+    <div className="mx-auto max-w-5xl px-4 pb-24 pt-28 text-cream sm:px-6">
+      <p className="font-editorial text-sm italic text-gold">
+        Real-Time Backend Order Status
+      </p>
+      <h1 className="mt-2 font-display text-5xl font-extrabold uppercase sm:text-6xl">
+        TRACK YOUR <span className="text-mafia-red">ORDER</span>
+      </h1>
+      <p className="mt-2 max-w-xl text-sm text-cream/70">
+        Enter your Food Mafia Order ID (e.g., FM-...) or search by your 10-digit
+        mobile number to inspect live kitchen, delivery, and payment status.
+      </p>
+
+      {/* Lookup Forms */}
+      <div className="mt-8 grid gap-4 md:grid-cols-2">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            fetchByCode(query);
+          }}
+          className="flex gap-2 border border-white/15 bg-charcoal p-4"
+        >
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-cream/40" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Order ID (e.g. FM-...)"
+              className="w-full border border-white/15 bg-obsidian py-2.5 pl-9 pr-3 text-sm text-cream uppercase focus:border-flame focus:outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={loading}
+            className="bg-mafia-red px-5 py-2.5 text-xs font-bold tracking-wider uppercase hover:bg-flame disabled:opacity-50"
+          >
+            Track
+          </button>
+        </form>
+
+        <form
+          onSubmit={fetchByPhone}
+          className="flex gap-2 border border-white/15 bg-charcoal p-4"
+        >
+          <div className="relative flex-1">
+            <Phone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-cream/40" />
+            <input
+              type="tel"
+              value={phoneQuery}
+              onChange={(e) => setPhoneQuery(e.target.value)}
+              placeholder="Or lookup by 10-digit mobile"
+              className="w-full border border-white/15 bg-obsidian py-2.5 pl-9 pr-3 text-sm text-cream focus:border-flame focus:outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={loading}
+            className="border border-gold/40 bg-obsidian px-5 py-2.5 text-xs font-bold tracking-wider text-gold uppercase hover:bg-gold hover:text-obsidian disabled:opacity-50"
+          >
+            History
+          </button>
+        </form>
+      </div>
+
+      {errorMsg && (
+        <div className="mt-6 border border-mafia-red/40 bg-mafia-red/15 p-4 text-sm text-cream">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* History Results */}
+      {historyOrders.length > 0 && (
+        <div className="mt-6 border border-white/10 bg-charcoal p-5">
+          <p className="text-xs font-bold tracking-wider text-gold uppercase">
+            Recent Orders For {phoneQuery}
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            {historyOrders.map((o) => (
+              <button
+                key={o.id}
+                type="button"
+                onClick={() => {
+                  setOrder(o);
+                  setQuery(o.orderCode);
+                }}
+                className="flex items-center justify-between border border-white/10 bg-obsidian p-3.5 text-left hover:border-flame"
+              >
+                <div>
+                  <p className="font-mono text-sm font-bold text-gold">
+                    {o.orderCode}
+                  </p>
+                  <p className="text-xs text-cream/65">
+                    {ORDER_STAGE_LABELS[o.status]} • {formatInr(o.totalInr)}
+                  </p>
+                </div>
+                <span className="text-[11px] font-bold text-flame uppercase">
+                  Inspect →
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Active Tracked Order */}
+      {order && (
+        <div className="mt-8 space-y-6 border border-white/15 bg-charcoal p-6 sm:p-8">
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-5">
+            <div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="font-mono text-lg font-bold text-gold">
+                  {order.orderCode}
+                </span>
+                <span className="border border-white/15 bg-obsidian px-2.5 py-0.5 text-[10px] font-bold uppercase">
+                  {order.orderType.replace("_", " ")}
+                </span>
+                <span
+                  className={`px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                    order.paymentStatus === "paid"
+                      ? "bg-emerald-900/60 text-emerald-300"
+                      : "bg-gold/15 text-gold"
+                  }`}
+                >
+                  Payment: {order.paymentStatus.replace("_", " ")}
+                </span>
+                {order.isTestOrder && (
+                  <span className="bg-flame/20 px-2.5 py-0.5 text-[10px] font-bold text-flame uppercase">
+                    Dev Test Order
+                  </span>
+                )}
+              </div>
+              <p className="mt-1.5 text-xs text-cream/65">
+                Placed on {new Date(order.createdAt).toLocaleString("en-IN")}
+                {order.estimatedDeliveryMinutes
+                  ? ` • Est. Delivery: ~${order.estimatedDeliveryMinutes} mins`
+                  : ""}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={() => fetchByCode(order.orderCode)}
+                className="inline-flex items-center gap-1.5 border border-white/20 bg-obsidian px-3.5 py-2 text-xs font-bold uppercase hover:border-flame"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Refresh
+              </button>
+              <Link
+                href={`/invoice/${order.orderCode}`}
+                className="inline-flex items-center gap-1.5 bg-mafia-red px-4 py-2 text-xs font-bold uppercase hover:bg-flame"
+              >
+                <FileText className="h-3.5 w-3.5" /> Invoice / Print
+              </Link>
+            </div>
+          </div>
+
+          {/* 6-Stage Animated Timeline */}
+          {order.status === "cancelled" ? (
+            <div className="border border-mafia-red/40 bg-mafia-red/15 p-5 text-sm">
+              This order was cancelled. Call +91 6387318802 if you need
+              assistance.
+            </div>
+          ) : (
+            <div className="relative py-4">
+              <div className="grid gap-4 sm:grid-cols-6">
+                {STAGES.map((stage, idx) => {
+                  const Icon = stage.icon;
+                  const reached = idx <= activeStageIndex;
+                  const current = idx === activeStageIndex;
+                  return (
+                    <motion.div
+                      key={stage.status}
+                      initial={{ opacity: 0.5 }}
+                      animate={{ opacity: reached ? 1 : 0.45 }}
+                      className={`relative flex flex-col items-start border p-3.5 sm:items-center sm:text-center ${
+                        current
+                          ? "border-flame bg-flame/15"
+                          : reached
+                          ? "border-gold/40 bg-obsidian"
+                          : "border-white/10 bg-obsidian/50"
+                      }`}
+                    >
+                      <div
+                        className={`flex h-9 w-9 items-center justify-center border ${
+                          current
+                            ? "border-flame bg-flame text-obsidian"
+                            : reached
+                            ? "border-gold bg-gold/20 text-gold"
+                            : "border-white/15 text-cream/40"
+                        }`}
+                      >
+                        <Icon className="h-4 w-4" />
+                      </div>
+                      <p className="mt-2.5 text-xs font-bold tracking-wider uppercase">
+                        {stage.label}
+                      </p>
+                    </motion.div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Rider & OTP Info */}
+          {(order.assignedRiderName || order.deliveryOtp) && (
+            <div className="grid gap-4 border border-white/10 bg-obsidian p-4 sm:grid-cols-2 text-xs">
+              {order.assignedRiderName && (
+                <div>
+                  <p className="font-bold tracking-wider text-gold uppercase">
+                    Assigned Delivery Rider
+                  </p>
+                  <p className="mt-1 text-sm font-semibold text-cream">
+                    {order.assignedRiderName}
+                  </p>
+                  {order.assignedRiderPhone && (
+                    <a
+                      href={`tel:${order.assignedRiderPhone}`}
+                      className="mt-0.5 inline-block text-flame hover:underline"
+                    >
+                      Call Rider: {order.assignedRiderPhone}
+                    </a>
+                  )}
+                </div>
+              )}
+              {order.deliveryOtp && (
+                <div>
+                  <p className="font-bold tracking-wider text-gold uppercase">
+                    Delivery Verification OTP
+                  </p>
+                  <p className="mt-1 font-mono text-2xl font-extrabold text-cream">
+                    {order.deliveryOtp}
+                  </p>
+                  <p className="text-cream/55">
+                    Share this code with your rider upon delivery handoff.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Ordered Items & Totals */}
+          <div className="grid gap-6 md:grid-cols-12">
+            <div className="space-y-2 md:col-span-7">
+              <p className="text-xs font-bold tracking-wider text-cream/60 uppercase">
+                Items Ordered
+              </p>
+              <div className="divide-y divide-white/10 border border-white/10 bg-obsidian px-4">
+                {order.items.map((item, idx) => (
+                  <div
+                    key={idx}
+                    className="flex items-center justify-between py-3 text-sm"
+                  >
+                    <div>
+                      <p className="font-semibold">
+                        {item.name} × {item.quantity}
+                      </p>
+                      {item.selectedOptions.length > 0 && (
+                        <p className="text-xs text-cream/55">
+                          {item.selectedOptions.map((o) => o.label).join(", ")}
+                        </p>
+                      )}
+                    </div>
+                    <span className="font-semibold text-gold">
+                      {formatInr(item.unitPriceInr * item.quantity)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 border border-white/10 bg-obsidian p-4 text-sm md:col-span-5">
+              <p className="text-xs font-bold tracking-wider text-cream/60 uppercase">
+                Billing Summary
+              </p>
+              <div className="flex justify-between pt-2 text-cream/80">
+                <span>Subtotal</span>
+                <span>{formatInr(order.subtotalInr)}</span>
+              </div>
+              {order.discountInr > 0 && (
+                <div className="flex justify-between text-emerald-400">
+                  <span>Discount</span>
+                  <span>-{formatInr(order.discountInr)}</span>
+                </div>
+              )}
+              {order.taxInr > 0 && (
+                <div className="flex justify-between text-cream/75">
+                  <span>Taxes</span>
+                  <span>{formatInr(order.taxInr)}</span>
+                </div>
+              )}
+              {order.deliveryFeeInr > 0 && (
+                <div className="flex justify-between text-cream/75">
+                  <span>Delivery</span>
+                  <span>{formatInr(order.deliveryFeeInr)}</span>
+                </div>
+              )}
+              <div className="flex justify-between border-t border-white/10 pt-2 text-base font-bold">
+                <span>Total</span>
+                <span className="text-gold">{formatInr(order.totalInr)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

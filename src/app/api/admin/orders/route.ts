@@ -1,20 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getAuthenticatedAdmin } from "@/lib/auth";
-import { getAdminSnapshot, updateOrderStatus } from "@/lib/data-store";
+import { getAdminSnapshot, updateOrderAdmin } from "@/lib/data-store";
 
 const patchOrderSchema = z.object({
   id: z.string().min(1),
-  status: z.enum([
-    "pending_confirmation",
-    "accepted",
-    "preparing",
-    "completed",
-    "cancelled",
-  ]),
+  status: z
+    .enum([
+      "placed",
+      "accepted",
+      "preparing",
+      "packed_ready",
+      "out_for_delivery",
+      "delivered",
+      "cancelled",
+    ])
+    .optional(),
+  paymentStatus: z
+    .enum(["unpaid", "cod_pending", "test_unpaid", "paid", "refunded"])
+    .optional(),
+  paymentReference: z.string().max(120).optional(),
+  assignedRiderId: z.string().optional(),
+  note: z.string().max(200).optional(),
 });
 
-function csvEscape(value: string | number): string {
+function csvEscape(value: string | number | undefined): string {
   const str = String(value ?? "");
   if (str.includes(",") || str.includes('"') || str.includes("\n")) {
     return `"${str.replace(/"/g, '""')}"`;
@@ -24,7 +34,7 @@ function csvEscape(value: string | number): string {
 
 export async function GET(req: NextRequest) {
   const admin = await getAuthenticatedAdmin();
-  if (!admin) {
+  if (!admin || admin.role === "kitchen") {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -34,35 +44,49 @@ export async function GET(req: NextRequest) {
   if (format === "csv") {
     const header = [
       "Order Code",
+      "Invoice Number",
       "Created At",
       "Customer Name",
       "Phone",
       "Order Type",
+      "Table",
+      "Delivery Zone",
       "Delivery Address",
       "Items",
       "Subtotal (INR)",
+      "Discount (INR)",
       "Tax (INR)",
       "Delivery Fee (INR)",
       "Total (INR)",
-      "Status",
+      "Order Status",
+      "Payment Status",
+      "Payment Method",
+      "Assigned Rider",
       "Channel",
       "Special Instructions",
     ];
     const rows = snapshot.orders.map((order) => [
       csvEscape(order.orderCode),
+      csvEscape(order.invoiceNumber),
       csvEscape(order.createdAt),
       csvEscape(order.customerName),
       csvEscape(order.customerPhone),
       csvEscape(order.orderType),
+      csvEscape(order.tableNumber ?? ""),
+      csvEscape(order.deliveryZoneName ?? ""),
       csvEscape(order.deliveryAddress),
       csvEscape(
         order.items.map((i) => `${i.name} x${i.quantity}`).join("; ")
       ),
       csvEscape(order.subtotalInr),
+      csvEscape(order.discountInr),
       csvEscape(order.taxInr),
       csvEscape(order.deliveryFeeInr),
       csvEscape(order.totalInr),
       csvEscape(order.status),
+      csvEscape(order.paymentStatus),
+      csvEscape(order.paymentMethod),
+      csvEscape(order.assignedRiderName ?? ""),
       csvEscape(order.channel),
       csvEscape(order.specialInstructions),
     ]);
@@ -87,7 +111,7 @@ export async function GET(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   const admin = await getAuthenticatedAdmin();
-  if (!admin) {
+  if (!admin || admin.role === "kitchen") {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -96,16 +120,20 @@ export async function PATCH(req: NextRequest) {
     const parsed = patchOrderSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: "Invalid order status payload." },
+        { error: "Invalid order update payload." },
         { status: 400 }
       );
     }
-    await updateOrderStatus(parsed.data.id, parsed.data.status);
-    return NextResponse.json({ ok: true });
+
+    const updated = await updateOrderAdmin(parsed.data.id, parsed.data);
+    if (!updated) {
+      return NextResponse.json({ error: "Order not found." }, { status: 404 });
+    }
+    return NextResponse.json({ ok: true, order: updated });
   } catch (error) {
     console.error("PATCH /api/admin/orders failed:", error);
     return NextResponse.json(
-      { error: "Unable to update order status." },
+      { error: "Unable to update order." },
       { status: 500 }
     );
   }

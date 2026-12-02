@@ -4,11 +4,11 @@
 
 :root {
   --bg-obsidian: #080808;
-  --bg-charcoal: #141416;
-  --accent-red: #c8102e;
-  --accent-flame: #ff6b00;
+  --bg-charcoal: #141414;
+  --accent-red: #d71932;
+  --accent-flame: #ff7920;
   --text-cream: #f5ebdd;
-  --accent-gold: #d4af37;
+  --accent-gold: #c9a66b;
 }
 
 html {
@@ -38,7 +38,7 @@ body {
 
 /* Selection styling */
 ::selection {
-  background-color: #c8102e;
+  background-color: #d71932;
   color: #f5ebdd;
 }
 
@@ -49,7 +49,7 @@ body {
 }
 
 ::-webkit-scrollbar-track {
-  background: #0b0b0d;
+  background: #080808;
 }
 
 ::-webkit-scrollbar-thumb {
@@ -57,7 +57,20 @@ body {
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #c8102e;
+  background: #d71932;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+  .film-grain::before {
+    display: none !important;
+  }
+  .no-print {
+    display: none !important;
+  }
 }
 
 /* Respect user reduced motion preferences */

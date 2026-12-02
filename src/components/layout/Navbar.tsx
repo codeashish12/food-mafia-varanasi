@@ -4,16 +4,16 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
-import { Menu, Phone, ShoppingBag, X } from "lucide-react";
+import { Menu, Phone, ShoppingBag, User, X } from "lucide-react";
 import { RestaurantSettings } from "@/types/restaurant";
 import { useCart } from "@/components/providers/CartProvider";
 import { cn } from "@/lib/utils";
 
 const NAV_LINKS = [
   { label: "Home", href: "/#home" },
-  { label: "Our Menu", href: "/#menu" },
-  { label: "About Us", href: "/#about" },
-  { label: "Gallery", href: "/#gallery" },
+  { label: "Menu", href: "/#menu" },
+  { label: "Catering", href: "/catering" },
+  { label: "Track Order", href: "/track" },
   { label: "Reviews", href: "/#reviews" },
   { label: "Contact", href: "/#contact" },
 ];
@@ -37,7 +37,12 @@ export function Navbar({ settings }: { settings: RestaurantSettings }) {
     setMobileOpen(false);
   }, [pathname]);
 
-  if (pathname.startsWith("/admin")) {
+  if (
+    pathname.startsWith("/admin") ||
+    pathname.startsWith("/kitchen") ||
+    pathname.startsWith("/rider") ||
+    pathname.startsWith("/invoice")
+  ) {
     return null;
   }
 
@@ -45,9 +50,9 @@ export function Navbar({ settings }: { settings: RestaurantSettings }) {
     <>
       <header
         className={cn(
-          "fixed inset-x-0 top-0 z-40 transition-all duration-300",
+          "no-print fixed inset-x-0 top-0 z-40 transition-all duration-300",
           scrolled
-            ? "bg-obsidian/90 backdrop-blur-md border-b border-white/10 shadow-[0_8px_30px_rgba(0,0,0,0.5)]"
+            ? "bg-obsidian/92 backdrop-blur-md border-b border-white/10 shadow-[0_8px_30px_rgba(0,0,0,0.55)]"
             : "bg-gradient-to-b from-obsidian/85 via-obsidian/40 to-transparent border-b border-transparent"
         )}
       >
@@ -58,7 +63,6 @@ export function Navbar({ settings }: { settings: RestaurantSettings }) {
         )}
 
         <div className="mx-auto flex h-20 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
-          {/* Wordmark */}
           <Link
             href="/#home"
             className="group flex flex-col focus:outline-none focus-visible:ring-2 focus-visible:ring-flame"
@@ -71,10 +75,9 @@ export function Navbar({ settings }: { settings: RestaurantSettings }) {
             </span>
           </Link>
 
-          {/* Desktop Navigation */}
           <nav
             aria-label="Primary Navigation"
-            className="hidden items-center gap-7 lg:flex"
+            className="hidden items-center gap-6 lg:flex"
           >
             {NAV_LINKS.map((link) => (
               <Link
@@ -87,8 +90,15 @@ export function Navbar({ settings }: { settings: RestaurantSettings }) {
             ))}
           </nav>
 
-          {/* Actions */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
+            <Link
+              href="/account"
+              aria-label="Customer Account and Mafia Club"
+              className="hidden h-11 w-11 items-center justify-center border border-white/15 bg-charcoal/70 text-cream/85 transition-colors hover:border-gold hover:text-gold sm:flex"
+            >
+              <User className="h-4 w-4" />
+            </Link>
+
             <button
               type="button"
               onClick={openDrawer}
@@ -112,7 +122,7 @@ export function Navbar({ settings }: { settings: RestaurantSettings }) {
             </button>
 
             <Link
-              href={itemCount > 0 ? "#menu" : "/#menu"}
+              href="/#menu"
               onClick={(e) => {
                 if (itemCount > 0) {
                   e.preventDefault();
@@ -152,7 +162,7 @@ export function Navbar({ settings }: { settings: RestaurantSettings }) {
               exit={{ x: "100%" }}
               transition={{ type: "spring", damping: 28, stiffness: 260 }}
               onClick={(e) => e.stopPropagation()}
-              className="ml-auto flex h-full w-full max-w-xs flex-col justify-between border-l border-white/10 bg-obsidian p-6"
+              className="ml-auto flex h-full w-full max-w-xs flex-col justify-between border-l border-white/10 bg-obsidian p-6 overflow-y-auto"
             >
               <div>
                 <div className="flex items-center justify-between border-b border-white/10 pb-5">
@@ -174,36 +184,32 @@ export function Navbar({ settings }: { settings: RestaurantSettings }) {
                   </button>
                 </div>
 
-                <nav className="mt-8 flex flex-col gap-2">
-                  {NAV_LINKS.map((link, idx) => (
+                <nav className="mt-6 flex flex-col gap-1">
+                  {[
+                    ...NAV_LINKS,
+                    { label: "Reserve Table", href: "/#reserve" },
+                    { label: "Mafia Club & Account", href: "/account" },
+                  ].map((link, idx) => (
                     <motion.div
                       key={link.href}
                       initial={{ opacity: 0, x: 16 }}
                       animate={{ opacity: 1, x: 0 }}
-                      transition={{ delay: 0.04 * idx }}
+                      transition={{ delay: 0.03 * idx }}
                     >
                       <Link
                         href={link.href}
                         onClick={() => setMobileOpen(false)}
-                        className="flex items-center justify-between border-b border-white/5 py-3.5 font-display text-2xl font-semibold tracking-wider text-cream uppercase transition-colors hover:text-flame"
+                        className="flex items-center justify-between border-b border-white/5 py-3 font-display text-xl font-semibold tracking-wider text-cream uppercase transition-colors hover:text-flame"
                       >
                         <span>{link.label}</span>
                         <span className="text-xs text-cream/40">0{idx + 1}</span>
                       </Link>
                     </motion.div>
                   ))}
-                  <Link
-                    href="/#reserve"
-                    onClick={() => setMobileOpen(false)}
-                    className="mt-2 flex items-center justify-between border-b border-white/5 py-3.5 font-display text-2xl font-semibold tracking-wider text-gold uppercase"
-                  >
-                    <span>Reserve A Table</span>
-                    <span className="text-xs text-gold/60">07</span>
-                  </Link>
                 </nav>
               </div>
 
-              <div className="space-y-3 border-t border-white/10 pt-5">
+              <div className="mt-6 space-y-3 border-t border-white/10 pt-5">
                 <p className="text-xs leading-relaxed text-cream/65">
                   {settings.address}
                 </p>

@@ -5,8 +5,16 @@ import {
 } from "@/lib/data-store";
 import { createReservationSchema } from "@/lib/validation";
 import { generateShortCode } from "@/lib/utils";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
+  const limit = checkRateLimit(`reservations:${getClientIp(req.headers)}`, 10, 60_000);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: "Too many reservation requests. Please wait a moment." },
+      { status: 429 }
+    );
+  }
   try {
     const body = await req.json();
     const settings = await getRestaurantSettings();

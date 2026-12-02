@@ -10,11 +10,11 @@ const config: Config = {
     extend: {
       colors: {
         obsidian: "#080808",
-        charcoal: "#141416",
-        "mafia-red": "#C8102E",
-        flame: "#FF6B00",
+        charcoal: "#141414",
+        "mafia-red": "#D71932",
+        flame: "#FF7920",
         cream: "#F5EBDD",
-        gold: "#D4AF37",
+        gold: "#C9A66B",
       },
       fontFamily: {
         display: ["var(--font-display)", "sans-serif"],

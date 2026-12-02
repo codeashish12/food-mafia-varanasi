@@ -1,11 +1,23 @@
 import React from "react";
 import Link from "next/link";
-import { Clock, MapPin, Phone, ShieldCheck } from "lucide-react";
+import {
+  ChefHat,
+  Clock,
+  MapPin,
+  Navigation,
+  Phone,
+  ShieldCheck,
+  Truck,
+} from "lucide-react";
 import { RestaurantSettings } from "@/types/restaurant";
 
 export function Footer({ settings }: { settings: RestaurantSettings }) {
+  const directionsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+    `${settings.mapsPlusCode} ${settings.address}`
+  )}`;
+
   return (
-    <footer className="border-t border-white/10 bg-obsidian pb-24 pt-16 text-cream md:pb-12">
+    <footer className="no-print border-t border-white/10 bg-obsidian pb-24 pt-16 text-cream md:pb-12">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="grid gap-12 lg:grid-cols-12">
           {/* Brand Column */}
@@ -18,8 +30,7 @@ export function Footer({ settings }: { settings: RestaurantSettings }) {
             </p>
             <p className="mt-4 max-w-sm text-sm leading-relaxed text-cream/70">
               A local {settings.businessType.toLowerCase()} in Sigra, Varanasi
-              offering {settings.services.join(", ")}. Bold flavours and
-              satisfying food moments near Vidyapeeth Road.
+              offering {settings.services.join(", ")}. Serious About Flavour.
             </p>
             <p className="mt-6 font-editorial text-lg italic text-gold">
               Stay Hungry. Stay Mafia.
@@ -29,42 +40,42 @@ export function Footer({ settings }: { settings: RestaurantSettings }) {
           {/* Quick Navigation */}
           <div className="lg:col-span-2">
             <h3 className="text-xs font-bold tracking-[0.2em] text-cream/50 uppercase">
-              Navigation
+              Explore
             </h3>
             <ul className="mt-4 space-y-2.5 text-sm text-cream/80">
               <li>
-                <Link href="/#home" className="hover:text-flame">
-                  Home
-                </Link>
-              </li>
-              <li>
                 <Link href="/#menu" className="hover:text-flame">
-                  Our Menu
+                  Explore Menu
                 </Link>
               </li>
               <li>
-                <Link href="/#favourites" className="hover:text-flame">
-                  Mafia Favourites
+                <Link href="/#mood-selector" className="hover:text-flame">
+                  Mood Selector
                 </Link>
               </li>
               <li>
-                <Link href="/#about" className="hover:text-flame">
-                  About Us
+                <Link href="/#meal-builder" className="hover:text-flame">
+                  Build Your Meal
                 </Link>
               </li>
               <li>
-                <Link href="/#gallery" className="hover:text-flame">
-                  Gallery
+                <Link href="/catering" className="hover:text-flame">
+                  Catering Services
                 </Link>
               </li>
               <li>
-                <Link href="/#reviews" className="hover:text-flame">
-                  Reviews
+                <Link href="/track" className="hover:text-flame">
+                  Track Order
+                </Link>
+              </li>
+              <li>
+                <Link href="/account" className="hover:text-flame">
+                  Mafia Club
                 </Link>
               </li>
               <li>
                 <Link href="/#reserve" className="hover:text-flame">
-                  Table Reservation
+                  Reserve Table
                 </Link>
               </li>
             </ul>
@@ -73,7 +84,7 @@ export function Footer({ settings }: { settings: RestaurantSettings }) {
           {/* Contact & Verified Hours */}
           <div className="lg:col-span-3">
             <h3 className="text-xs font-bold tracking-[0.2em] text-cream/50 uppercase">
-              Location & Hours
+              Location &amp; Hours
             </h3>
             <ul className="mt-4 space-y-3 text-sm text-cream/80">
               <li className="flex items-start gap-2.5">
@@ -102,15 +113,25 @@ export function Footer({ settings }: { settings: RestaurantSettings }) {
                     : settings.hoursNote}
                 </span>
               </li>
+              <li>
+                <a
+                  href={directionsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wider text-gold uppercase hover:text-flame"
+                >
+                  <Navigation className="h-3.5 w-3.5" /> Get Directions →
+                </a>
+              </li>
             </ul>
           </div>
 
-          {/* Policies & Channels */}
+          {/* Verified Socials, Policies & Staff Portals */}
           <div className="lg:col-span-3">
             <h3 className="text-xs font-bold tracking-[0.2em] text-cream/50 uppercase">
-              Connect & Policies
+              Connect &amp; Portals
             </h3>
-            <div className="mt-4 space-y-2.5 text-sm text-cream/80">
+            <div className="mt-4 space-y-2 text-sm text-cream/80">
               {settings.instagramVerified && settings.instagramUrl && (
                 <div>
                   <a
@@ -120,6 +141,42 @@ export function Footer({ settings }: { settings: RestaurantSettings }) {
                     className="hover:text-flame"
                   >
                     Instagram →
+                  </a>
+                </div>
+              )}
+              {settings.facebookVerified && settings.facebookUrl && (
+                <div>
+                  <a
+                    href={settings.facebookUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hover:text-flame"
+                  >
+                    Facebook →
+                  </a>
+                </div>
+              )}
+              {settings.whatsappConfirmed && (
+                <div>
+                  <a
+                    href={`https://wa.me/${settings.whatsappNumber}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hover:text-flame"
+                  >
+                    WhatsApp Order Desk →
+                  </a>
+                </div>
+              )}
+              {settings.googleReviewUrlVerified && settings.googleReviewUrl && (
+                <div>
+                  <a
+                    href={settings.googleReviewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hover:text-flame"
+                  >
+                    Google Business Profile →
                   </a>
                 </div>
               )}
@@ -135,14 +192,16 @@ export function Footer({ settings }: { settings: RestaurantSettings }) {
                   </a>
                 </div>
               )}
-              {!settings.instagramVerified && !settings.swiggyVerified && (
-                <p className="text-xs text-cream/50">
-                  Official social & delivery partner links appear once verified
-                  by management.
-                </p>
-              )}
+              {!settings.instagramVerified &&
+                !settings.facebookVerified &&
+                !settings.whatsappConfirmed &&
+                !settings.swiggyVerified && (
+                  <p className="text-xs text-cream/50">
+                    Verified social profiles appear here once confirmed in Admin.
+                  </p>
+                )}
 
-              <div className="pt-3 space-y-2 border-t border-white/10">
+              <div className="pt-3 space-y-1.5 border-t border-white/10">
                 <div>
                   <Link href="/privacy" className="text-xs hover:text-flame">
                     Privacy Policy
@@ -150,7 +209,7 @@ export function Footer({ settings }: { settings: RestaurantSettings }) {
                 </div>
                 <div>
                   <Link href="/terms" className="text-xs hover:text-flame">
-                    Terms & Conditions
+                    Terms &amp; Conditions
                   </Link>
                 </div>
                 <div>
@@ -158,16 +217,34 @@ export function Footer({ settings }: { settings: RestaurantSettings }) {
                     href="/cancellation-policy"
                     className="text-xs hover:text-flame"
                   >
-                    Ordering & Cancellation Policy
+                    Ordering &amp; Cancellation Policy
                   </Link>
                 </div>
-                <div className="pt-1">
+              </div>
+
+              <div className="pt-3 space-y-1.5 border-t border-white/10">
+                <div>
                   <Link
                     href="/admin"
-                    className="inline-flex items-center gap-1.5 text-xs text-cream/55 hover:text-gold"
+                    className="inline-flex items-center gap-1.5 text-xs text-cream/60 hover:text-gold"
                   >
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    Staff Management Portal
+                    <ShieldCheck className="h-3.5 w-3.5" /> Admin Dashboard
+                  </Link>
+                </div>
+                <div>
+                  <Link
+                    href="/kitchen"
+                    className="inline-flex items-center gap-1.5 text-xs text-cream/60 hover:text-gold"
+                  >
+                    <ChefHat className="h-3.5 w-3.5" /> Kitchen Display (KDS)
+                  </Link>
+                </div>
+                <div>
+                  <Link
+                    href="/rider"
+                    className="inline-flex items-center gap-1.5 text-xs text-cream/60 hover:text-gold"
+                  >
+                    <Truck className="h-3.5 w-3.5" /> Rider Panel
                   </Link>
                 </div>
               </div>
@@ -180,7 +257,9 @@ export function Footer({ settings }: { settings: RestaurantSettings }) {
             © {new Date().getFullYear()} {settings.restaurantName} (
             {settings.parentBrand}). Varanasi, Uttar Pradesh.
           </p>
-          <p>Price Range: {settings.priceRange} • {settings.services.join(" • ")}</p>
+          <p>
+            Price Range: {settings.priceRange} • {settings.services.join(" • ")}
+          </p>
         </div>
       </div>
     </footer>

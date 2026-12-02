@@ -58,9 +58,9 @@ export default function Hero3DCanvas({
         shadow-mapSize-height={1024}
       />
       {/* Blood Red Rim Light */}
-      <pointLight position={[-4.5, 1.8, -3.5]} intensity={42} color="#C8102E" />
+      <pointLight position={[-4.5, 1.8, -3.5]} intensity={45} color="#D71932" />
       {/* Flame Orange Under-Glow */}
-      <pointLight position={[2.8, -2.4, 2.2]} intensity={24} color="#FF6B00" />
+      <pointLight position={[2.8, -2.4, 2.2]} intensity={26} color="#FF7920" />
 
       <Environment resolution={128}>
         <Lightformer
@@ -72,14 +72,14 @@ export default function Hero3DCanvas({
         />
         <Lightformer
           intensity={1.8}
-          color="#C8102E"
+          color="#D71932"
           position={[-5, 2, -3]}
           scale={[5, 4, 1]}
           target={[0, 0, 0]}
         />
         <Lightformer
           intensity={1.2}
-          color="#FF6B00"
+          color="#FF7920"
           position={[0, -4, 2]}
           scale={[6, 3, 1]}
           target={[0, 0, 0]}

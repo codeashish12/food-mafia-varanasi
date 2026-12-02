@@ -25,10 +25,26 @@ export const orderRequestSchema = z
         indianPhoneRegex,
         "Please enter a valid 10-digit Indian mobile number."
       ),
-    orderType: z.enum(["takeaway", "delivery"]),
+    orderType: z.enum(["takeaway", "delivery", "dine_in"]),
     deliveryAddress: z.string().trim().max(300).optional().default(""),
+    deliveryZoneId: z.string().trim().optional().default(""),
     specialInstructions: z.string().trim().max(300).optional().default(""),
-    channel: z.enum(["web_request", "whatsapp_handoff"]).default("web_request"),
+    couponCode: z.string().trim().max(40).optional().default(""),
+    paymentMethod: z
+      .enum([
+        "whatsapp_request",
+        "cod",
+        "pay_at_counter",
+        "dev_test",
+        "razorpay_future",
+      ])
+      .default("whatsapp_request"),
+    channel: z
+      .enum(["web_request", "whatsapp_handoff", "qr_table", "dev_test"])
+      .default("web_request"),
+    tableNumber: z.string().trim().max(20).optional().default(""),
+    tableToken: z.string().trim().max(60).optional().default(""),
+    idempotencyKey: z.string().trim().max(100).optional().default(""),
     items: z
       .array(
         z.object({
@@ -61,6 +77,13 @@ export const orderRequestSchema = z
         path: ["deliveryAddress"],
         message:
           "Please enter a complete delivery address in Varanasi (minimum 8 characters).",
+      });
+    }
+    if (data.orderType === "dine_in" && (!data.tableNumber || !data.tableToken)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["tableNumber"],
+        message: "Valid table QR verification is required for dine-in orders.",
       });
     }
   });
@@ -122,6 +145,38 @@ export function createReservationSchema(
     });
 }
 
+export const cateringEnquirySchema = z.object({
+  customerName: z.string().trim().min(2, "Enter your name.").max(80),
+  customerPhone: z
+    .string()
+    .trim()
+    .regex(indianPhoneRegex, "Enter a valid 10-digit Indian mobile number."),
+  customerEmail: z
+    .string()
+    .trim()
+    .email("Enter a valid email.")
+    .optional()
+    .or(z.literal("")),
+  eventType: z.string().trim().min(2, "Select event type.").max(80),
+  eventDate: z.string().refine((val) => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const d = new Date(val + "T00:00:00");
+    return !Number.isNaN(d.getTime()) && d >= today;
+  }, "Select today or an upcoming event date."),
+  eventLocation: z.string().trim().min(4, "Enter event venue or area.").max(200),
+  guestCount: z.coerce
+    .number()
+    .int()
+    .min(10, "Catering enquiries start from 10 guests.")
+    .max(5000),
+  preferredCuisine: z.string().trim().min(2, "Select preferred cuisine.").max(120),
+  foodPreferences: z.string().trim().max(240).optional().default(""),
+  estimatedBudget: z.string().trim().max(100).optional().default(""),
+  serviceRequirements: z.string().trim().max(240).optional().default(""),
+  additionalInstructions: z.string().trim().max(500).optional().default(""),
+});
+
 export const reviewSubmissionSchema = z.object({
   reviewerName: z
     .string()
@@ -164,6 +219,26 @@ export const menuItemSchema = z.object({
       })
     )
     .default([]),
+  moodTags: z
+    .array(
+      z.enum([
+        "Spicy",
+        "Cheesy",
+        "Super Hungry",
+        "Light & Fresh",
+        "Family Time",
+        "Something Sweet",
+        "Budget Friendly",
+      ])
+    )
+    .default([]),
+  spiceLevel: z.enum(["Mild", "Medium", "Spicy"]).default("Medium"),
+  ingredients: z.array(z.string().trim().min(1)).default([]),
+  allergens: z.array(z.string().trim().min(1)).default([]),
+  allergensConfirmed: z.boolean().default(false),
+  builderEligible: z.boolean().default(false),
+  builderGroups: z.array(z.any()).default([]),
+  comboRole: z.enum(["main", "side", "beverage", "dessert"]).nullable().default(null),
 });
 
 export const settingsUpdateSchema = z.object({
@@ -188,12 +263,32 @@ export const settingsUpdateSchema = z.object({
   mapsPlusCode: z.string().trim().min(2).max(60),
   instagramUrl: z.string().trim().max(300),
   instagramVerified: z.boolean(),
+  facebookUrl: z.string().trim().max(300).default(""),
+  facebookVerified: z.boolean().default(false),
   swiggyUrl: z.string().trim().max(300),
   swiggyVerified: z.boolean(),
+  gaMeasurementId: z.string().trim().max(50).default(""),
+  metaPixelId: z.string().trim().max(50).default(""),
   taxRatePercent: z.coerce.number().min(0).max(40),
   taxesVerified: z.boolean(),
   deliveryFeeInr: z.coerce.number().min(0).max(500),
   deliveryFeeVerified: z.boolean(),
+  deliveryRadiusKm: z.coerce.number().min(0).max(50).default(6),
+  minOrderInr: z.coerce.number().min(0).max(5000).default(150),
+  baseDeliveryChargeInr: z.coerce.number().min(0).max(500).default(0),
+  perKmChargeInr: z.coerce.number().min(0).max(100).default(0),
+  deliveryZones: z.array(z.any()).default([]),
+  codEnabled: z.boolean().default(false),
+  requireDeliveryOtp: z.boolean().default(true),
+  onlinePaymentEnabled: z.boolean().default(false),
+  comboDiscountPercent: z.coerce.number().min(0).max(50).default(0),
+  loyaltyEnabled: z.boolean().default(false),
+  pointsPer100Inr: z.coerce.number().int().min(0).max(100).default(5),
+  pointValueInr: z.coerce.number().min(0).max(10).default(1),
+  cateringEnabled: z.boolean().default(true),
+  approvedCateringTypes: z.array(z.string()).default([]),
+  whatsappCloudApiEnabled: z.boolean().default(false),
+  kitchenSoundEnabled: z.boolean().default(true),
   showDemoMenu: z.boolean(),
   promoBannerEnabled: z.boolean(),
   promoBannerText: z.string().trim().max(200),

@@ -10,11 +10,19 @@ import React, {
 } from "react";
 import { CartItem, CustomizationOption, MenuItem } from "@/types/restaurant";
 
+interface TableSession {
+  tableNumber: string;
+  tableToken: string;
+  label?: string;
+}
+
 interface CartContextValue {
   items: CartItem[];
   itemCount: number;
   subtotalInr: number;
   isDrawerOpen: boolean;
+  tableSession: TableSession | null;
+  setTableSession: (session: TableSession | null) => void;
   openDrawer: () => void;
   closeDrawer: () => void;
   toggleDrawer: () => void;
@@ -30,6 +38,7 @@ interface CartContextValue {
 }
 
 const STORAGE_KEY = "food_mafia_cart_v1";
+const TABLE_STORAGE_KEY = "food_mafia_table_v1";
 
 const CartContext = createContext<CartContextValue | null>(null);
 
@@ -48,6 +57,9 @@ function makeCartKey(
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
+  const [tableSession, setTableSessionState] = useState<TableSession | null>(
+    null
+  );
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [hydrated, setHydrated] = useState(false);
 
@@ -56,12 +68,14 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          setItems(parsed);
-        }
+        if (Array.isArray(parsed)) setItems(parsed);
+      }
+      const savedTable = sessionStorage.getItem(TABLE_STORAGE_KEY);
+      if (savedTable) {
+        setTableSessionState(JSON.parse(savedTable));
       }
     } catch {
-      // Ignore malformed localStorage
+      // Ignore storage errors
     } finally {
       setHydrated(true);
     }
@@ -72,9 +86,22 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
     } catch {
-      // Ignore storage quota errors
+      // Ignore
     }
   }, [items, hydrated]);
+
+  const setTableSession = useCallback((session: TableSession | null) => {
+    setTableSessionState(session);
+    try {
+      if (session) {
+        sessionStorage.setItem(TABLE_STORAGE_KEY, JSON.stringify(session));
+      } else {
+        sessionStorage.removeItem(TABLE_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore
+    }
+  }, []);
 
   const addToCart = useCallback(
     (
@@ -117,9 +144,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   const updateQuantity = useCallback((cartKey: string, quantity: number) => {
     setItems((prev) => {
-      if (quantity <= 0) {
-        return prev.filter((item) => item.cartKey !== cartKey);
-      }
+      if (quantity <= 0) return prev.filter((item) => item.cartKey !== cartKey);
       return prev.map((item) =>
         item.cartKey === cartKey ? { ...item, quantity } : item
       );
@@ -157,6 +182,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       itemCount,
       subtotalInr,
       isDrawerOpen,
+      tableSession,
+      setTableSession,
       openDrawer: () => setIsDrawerOpen(true),
       closeDrawer: () => setIsDrawerOpen(false),
       toggleDrawer: () => setIsDrawerOpen((v) => !v),
@@ -170,6 +197,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       itemCount,
       subtotalInr,
       isDrawerOpen,
+      tableSession,
+      setTableSession,
       addToCart,
       updateQuantity,
       removeItem,
@@ -182,8 +211,6 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
 export function useCart() {
   const ctx = useContext(CartContext);
-  if (!ctx) {
-    throw new Error("useCart must be used within CartProvider");
-  }
+  if (!ctx) throw new Error("useCart must be used within CartProvider");
   return ctx;
 }

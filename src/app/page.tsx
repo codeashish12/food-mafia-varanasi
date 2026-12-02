@@ -5,8 +5,14 @@ import { HomeExperience } from "@/components/HomeExperience";
 export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
-  const { settings, categories, menuItems, reviews, gallery } =
-    await getPublicBootstrapData();
+  const {
+    settings,
+    categories,
+    menuItems,
+    reviews,
+    gallery,
+    popularCombinations,
+  } = await getPublicBootstrapData();
 
   return (
     <HomeExperience
@@ -15,6 +21,7 @@ export default async function HomePage() {
       menuItems={menuItems}
       reviews={reviews}
       gallery={gallery}
+      popularCombinations={popularCombinations}
     />
   );
 }

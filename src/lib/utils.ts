@@ -1,6 +1,11 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-import { CartItem, OrderType, RestaurantSettings } from "@/types/restaurant";
+import {
+  CartItem,
+  OrderStatus,
+  OrderType,
+  RestaurantSettings,
+} from "@/types/restaurant";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -29,31 +34,55 @@ export function generateShortCode(prefix: string): string {
   return `${prefix}-${timePart}${randomPart}`;
 }
 
+export function generateDeliveryOtp(): string {
+  return String(Math.floor(1000 + Math.random() * 9000));
+}
+
+export const ORDER_STAGE_LABELS: Record<OrderStatus, string> = {
+  placed: "Order Placed",
+  accepted: "Order Accepted",
+  preparing: "Preparing Your Food",
+  packed_ready: "Packed & Ready",
+  out_for_delivery: "Out for Delivery",
+  delivered: "Delivered",
+  cancelled: "Cancelled",
+};
+
 export function buildWhatsAppOrderMessage(params: {
   items: CartItem[];
   subtotalInr: number;
+  discountInr?: number;
+  couponCode?: string;
   taxInr: number;
   deliveryFeeInr: number;
   totalInr: number;
   orderType: OrderType;
+  tableNumber?: string;
   customerName: string;
   customerPhone: string;
   deliveryAddress?: string;
+  deliveryZoneName?: string;
   specialInstructions?: string;
   settings: RestaurantSettings;
+  orderCode?: string;
 }): string {
   const {
     items,
     subtotalInr,
+    discountInr = 0,
+    couponCode,
     taxInr,
     deliveryFeeInr,
     totalInr,
     orderType,
+    tableNumber,
     customerName,
     customerPhone,
     deliveryAddress,
+    deliveryZoneName,
     specialInstructions,
     settings,
+    orderCode,
   } = params;
 
   const itemLines = items.map((item, idx) => {
@@ -74,26 +103,38 @@ export function buildWhatsAppOrderMessage(params: {
   });
 
   const chargesLines: string[] = [`Subtotal: ${formatInr(subtotalInr)}`];
+  if (discountInr > 0) {
+    chargesLines.push(
+      `Coupon Discount${couponCode ? ` (${couponCode})` : ""}: -${formatInr(discountInr)}`
+    );
+  }
   if (settings.taxesVerified && taxInr > 0) {
     chargesLines.push(`Taxes (${settings.taxRatePercent}%): ${formatInr(taxInr)}`);
   }
-  if (orderType === "delivery" && settings.deliveryFeeVerified && deliveryFeeInr > 0) {
+  if (orderType === "delivery" && deliveryFeeInr > 0) {
     chargesLines.push(`Delivery Charge: ${formatInr(deliveryFeeInr)}`);
   }
-  if (settings.taxesVerified || (orderType === "delivery" && settings.deliveryFeeVerified)) {
-    chargesLines.push(`Estimated Total: ${formatInr(totalInr)}`);
-  }
+  chargesLines.push(`Estimated Payable: ${formatInr(totalInr)}`);
+
+  const orderTypeLabel =
+    orderType === "delivery"
+      ? `No-contact Delivery${deliveryZoneName ? ` (${deliveryZoneName})` : ""}`
+      : orderType === "dine_in"
+      ? `Dine-in (Table ${tableNumber || "QR"})`
+      : "Takeaway / Drive-through";
 
   return [
     "Hello Food Mafia!",
     "",
-    "I would like to place an order request.",
+    orderCode
+      ? `Order Reference: ${orderCode}`
+      : "I would like to place an order request.",
     "",
     "Order Details:",
     ...itemLines,
     "",
     ...chargesLines,
-    `Order Type: ${orderType === "delivery" ? "No-contact Delivery" : "Takeaway / Drive-through"}`,
+    `Order Type: ${orderTypeLabel}`,
     `Customer Name: ${customerName}`,
     `Contact Number: ${customerPhone}`,
     orderType === "delivery"

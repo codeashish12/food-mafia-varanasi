@@ -11,6 +11,9 @@ export default async function AdminDashboardPage() {
   if (!admin) {
     redirect("/admin/login");
   }
+  if (admin.role === "kitchen") {
+    redirect("/kitchen");
+  }
 
   const snapshot = await getAdminSnapshot();
 
