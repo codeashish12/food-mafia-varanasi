@@ -11,6 +11,7 @@ import {
 } from "@/lib/data-store";
 import {
   getRazorpayTestConfig,
+  inrToPaise,
   verifyRazorpayWebhookSignature,
 } from "@/lib/payments/razorpay";
 
@@ -125,7 +126,7 @@ export async function POST(req: NextRequest) {
   if (foodOrder) {
     const resolvedOrderId =
       razorpayOrderId || foodOrder.razorpayOrderId || "unknown_order";
-    const expectedPaise = Math.round(foodOrder.totalInr * 100);
+    const expectedPaise = inrToPaise(foodOrder.totalInr);
 
     if (
       (eventType === "payment.captured" || eventType === "order.paid") &&
@@ -220,7 +221,7 @@ export async function POST(req: NextRequest) {
       razorpayOrderId ||
       cateringEnquiry.advanceRazorpayOrderId ||
       "unknown_order";
-    const expectedPaise = Math.round(cateringEnquiry.advanceRequiredInr * 100);
+    const expectedPaise = inrToPaise(cateringEnquiry.advanceRequiredInr);
 
     if (
       (eventType === "payment.captured" || eventType === "order.paid") &&

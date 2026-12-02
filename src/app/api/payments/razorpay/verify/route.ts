@@ -9,7 +9,9 @@ import {
 } from "@/lib/data-store";
 import { grantBrowserOrderAccessCookie } from "@/lib/auth";
 import {
+  getRazorpayErrorDetails,
   getRazorpayTestClient,
+  inrToPaise,
   verifyRazorpayCheckoutSignature,
 } from "@/lib/payments/razorpay";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
@@ -115,7 +117,7 @@ export async function POST(req: NextRequest) {
           razorpayOrderId: storedOrderId,
           razorpayPaymentId: razorpay_payment_id,
           eventType: "payment.verify_failed",
-          amountPaise: Math.round(enquiry.advanceRequiredInr * 100),
+          amountPaise: inrToPaise(enquiry.advanceRequiredInr),
           currency: "INR",
           status: "failed",
           paymentMode: "test",
@@ -129,7 +131,7 @@ export async function POST(req: NextRequest) {
       }
 
       const payment = await rzpClient.client.payments.fetch(razorpay_payment_id);
-      const expectedPaise = Math.round(enquiry.advanceRequiredInr * 100);
+      const expectedPaise = inrToPaise(enquiry.advanceRequiredInr);
       if (
         payment.order_id !== storedOrderId ||
         payment.currency !== "INR" ||
@@ -220,7 +222,7 @@ export async function POST(req: NextRequest) {
       razorpaySignature: razorpay_signature,
     });
 
-    const expectedPaise = Math.round(order.totalInr * 100);
+    const expectedPaise = inrToPaise(order.totalInr);
 
     if (!sigValid) {
       await updateOrderAdmin(order.id, {
@@ -305,15 +307,26 @@ export async function POST(req: NextRequest) {
       order: updatedOrder,
     });
   } catch (err) {
-    console.error("POST /api/payments/razorpay/verify failed:", err);
+    const details = getRazorpayErrorDetails(err);
+    console.error("POST /api/payments/razorpay/verify failed", {
+      errorType: err instanceof Error ? err.name : typeof err,
+      providerStatusCode: details.statusCode ?? null,
+      providerCode: details.code ?? null,
+      providerDescription: details.description ?? null,
+      providerReason: details.reason ?? null,
+      errorMessage: details.message ?? null,
+    });
     return NextResponse.json(
       {
-        error:
-          err instanceof Error
+        error: details.code
+          ? `Razorpay payment verification failed (${details.code})${
+              details.description ? `: ${details.description}` : "."
+            }`
+          : err instanceof Error
             ? err.message
             : "Payment verification error.",
       },
-      { status: 500 }
+      { status: details.statusCode ? 502 : 500 }
     );
   }
 }

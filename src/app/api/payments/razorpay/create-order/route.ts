@@ -13,7 +13,9 @@ import {
   grantBrowserOrderAccessCookie,
 } from "@/lib/auth";
 import {
+  getRazorpayErrorDetails,
   getRazorpayTestClient,
+  inrToPaise,
   isTestStageMode,
 } from "@/lib/payments/razorpay";
 import { computeServerOrderPricing } from "@/lib/pricing";
@@ -53,6 +55,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  let failureStage = "request_validation";
   try {
     const body = await req.json();
 
@@ -107,7 +110,8 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const amountPaise = Math.round(enquiry.advanceRequiredInr * 100);
+      const amountPaise = inrToPaise(enquiry.advanceRequiredInr);
+      failureStage = "razorpay_order_create";
       const rzpOrder = await rzpClient.client.orders.create({
         amount: amountPaise,
         currency: "INR",
@@ -119,6 +123,7 @@ export async function POST(req: NextRequest) {
         },
       });
 
+      failureStage = "catering_enquiry_persist";
       await updateCateringEnquiry(enquiry.id, {
         advancePaymentStatus: "pending",
         advanceRazorpayOrderId: rzpOrder.id,
@@ -126,6 +131,7 @@ export async function POST(req: NextRequest) {
         isTestCateringPayment: true,
       });
 
+      failureStage = "payment_transaction_persist";
       await recordPaymentTransaction({
         purpose: "catering_advance",
         referenceCode: enquiry.enquiryCode,
@@ -185,7 +191,7 @@ export async function POST(req: NextRequest) {
             reusedExisting: true,
             keyId: rzpClient.keyId,
             razorpayOrderId: existing.razorpayOrderId,
-            amountPaise: Math.round(existing.totalInr * 100),
+            amountPaise: inrToPaise(existing.totalInr),
             currency: "INR",
             referenceCode: existing.orderCode,
             order: existing,
@@ -196,6 +202,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    failureStage = "server_pricing";
     const pricing = await computeServerOrderPricing({
       orderType: parsed.data.orderType,
       deliveryZoneId: parsed.data.deliveryZoneId,
@@ -214,8 +221,9 @@ export async function POST(req: NextRequest) {
     }
 
     const orderCode = generateShortCode("FM");
-    const amountPaise = Math.round(pricing.totalInr * 100);
+    const amountPaise = inrToPaise(pricing.totalInr);
 
+    failureStage = "razorpay_order_create";
     const rzpOrder = await rzpClient.client.orders.create({
       amount: amountPaise,
       currency: "INR",
@@ -227,6 +235,7 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    failureStage = "customer_account_persist";
     const customer = await upsertCustomerAccount({
       name: parsed.data.customerName,
       phone: parsed.data.customerPhone,
@@ -236,6 +245,7 @@ export async function POST(req: NextRequest) {
           : undefined,
     });
 
+    failureStage = "food_order_persist";
     const order = await createOrderRecord({
       orderCode,
       customerName: parsed.data.customerName,
@@ -272,8 +282,10 @@ export async function POST(req: NextRequest) {
       idempotencyKey: parsed.data.idempotencyKey || undefined,
     });
 
+    failureStage = "browser_order_access";
     await grantBrowserOrderAccessCookie(order.orderCode);
 
+    failureStage = "payment_transaction_persist";
     await recordPaymentTransaction({
       purpose: "food_order",
       referenceCode: order.orderCode,
@@ -302,21 +314,35 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
-    const status =
-      error instanceof Error &&
-      "statusCode" in error &&
-      typeof (error as Error & { statusCode?: number }).statusCode === "number"
-        ? (error as Error & { statusCode: number }).statusCode
-        : 400;
-    console.error("POST /api/payments/razorpay/create-order failed:", error);
+    const details = getRazorpayErrorDetails(error);
+    console.error("POST /api/payments/razorpay/create-order failed", {
+      stage: failureStage,
+      errorType: error instanceof Error ? error.name : typeof error,
+      providerStatusCode: details.statusCode ?? null,
+      providerCode: details.code ?? null,
+      providerDescription: details.description ?? null,
+      providerReason: details.reason ?? null,
+      errorMessage: details.message ?? null,
+    });
+
+    const authenticationFailed =
+      details.code === "AUTHENTICATION_ERROR" ||
+      details.description?.toLowerCase().includes("authentication failed");
+    const providerMessage = authenticationFailed
+      ? "Razorpay Test Mode authentication failed. Confirm RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET are the matching test-key pair from the same Razorpay account."
+      : details.code
+        ? `Razorpay rejected the test order (${details.code})${
+            details.description ? `: ${details.description}` : "."
+          }`
+        : null;
     return NextResponse.json(
       {
-        error:
-          error instanceof Error
+        error: providerMessage ??
+          (error instanceof Error
             ? error.message
-            : "Unable to create Razorpay test order.",
+            : "Unable to create Razorpay test order. Check sanitized server diagnostics."),
       },
-      { status }
+      { status: details.statusCode ? 502 : 400 }
     );
   }
 }

@@ -8,6 +8,72 @@ export interface RazorpayConfigStatus {
   blockedReason?: string;
 }
 
+export interface RazorpayErrorDetails {
+  statusCode?: number;
+  code?: string;
+  description?: string;
+  reason?: string;
+  message?: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function sanitizeDiagnostic(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  return value
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\b(?:Basic|Bearer)\s+\S+/gi, "[REDACTED_AUTH]")
+    .replace(/\brzp_(?:test|live)_[A-Za-z0-9]+\b/gi, "[REDACTED_KEY_ID]")
+    .replace(
+      /((?:key[_ -]?secret|authorization|access[_ -]?token|password)\s*[:=]\s*)[^\s,;]+/gi,
+      "$1[REDACTED]"
+    )
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+}
+
+export function getRazorpayErrorDetails(
+  error: unknown
+): RazorpayErrorDetails {
+  if (!isRecord(error)) return {};
+
+  const providerError = isRecord(error.error) ? error.error : error;
+  const statusCode =
+    typeof error.statusCode === "number" &&
+    Number.isInteger(error.statusCode) &&
+    error.statusCode >= 100 &&
+    error.statusCode <= 599
+      ? error.statusCode
+      : undefined;
+  const code = sanitizeDiagnostic(providerError.code);
+  const description = sanitizeDiagnostic(providerError.description);
+  const reason = sanitizeDiagnostic(providerError.reason);
+  const message =
+    error instanceof Error ? sanitizeDiagnostic(error.message) : undefined;
+
+  return {
+    statusCode,
+    code,
+    description,
+    reason,
+    message,
+  };
+}
+
+export function inrToPaise(amountInr: number): number {
+  if (!Number.isFinite(amountInr) || amountInr < 0) {
+    throw new Error("Invalid INR amount for Razorpay.");
+  }
+  const amountPaise = Math.round(amountInr * 100);
+  if (!Number.isSafeInteger(amountPaise)) {
+    throw new Error("INR amount exceeds Razorpay's supported range.");
+  }
+  return amountPaise;
+}
+
 export function isTestStageMode(): boolean {
   const mode = (process.env.PAYMENT_MODE ?? "test").trim().toLowerCase();
   return process.env.NODE_ENV !== "production" || mode === "test";
@@ -34,7 +100,7 @@ export function getRazorpayTestConfig(): RazorpayConfigStatus {
       testModeLocked: true,
       keyId: null,
       blockedReason:
-        "Razorpay Test Mode keys (RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET) are not configured in .env.local.",
+        "Razorpay Test Mode keys (RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET) are not configured for this deployment.",
     };
   }
 

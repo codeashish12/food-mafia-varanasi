@@ -1074,7 +1074,7 @@ export function CartDrawer({
                       />
                     </div>
 
-                    {/* Payment Method Selection (Razorpay intentionally disabled) */}
+                    {/* Payment Method Selection */}
                     <div className="space-y-2 border border-white/10 bg-charcoal/50 p-3.5">
                       <p className="text-[11px] font-bold tracking-wider text-cream/75 uppercase">
                         Payment Option
@@ -1102,7 +1102,7 @@ export function CartDrawer({
                         !rzpConfig.configured && (
                           <p className="border border-gold/25 bg-obsidian px-2.5 py-2 text-[11px] text-gold/90">
                             {rzpConfig.blockedReason ??
-                              "Configure Razorpay Test Keys in .env.local to launch checkout modal."}
+                              "Razorpay Test Mode is not configured for this deployment."}
                           </p>
                         )}
 
@@ -1223,7 +1223,7 @@ export function CartDrawer({
                 </button>
                 <p className="mt-2 text-center text-[11px] text-cream/55">
                   {paymentMethod === "razorpay_test"
-                    ? "TEST MODE ONLY — Simulated Razorpay checkout; no real payment is charged."
+                    ? "TEST MODE ONLY — Official Razorpay Checkout; no live payment will be charged."
                     : "Unpaid orders remain marked pending until paid at delivery or counter."}
                 </p>
               </div>

@@ -12,6 +12,7 @@ import {
   hasBrowserOrderAccess,
 } from "@/lib/auth";
 import { normalizePhone10 } from "@/lib/order-privacy";
+import { inrToPaise } from "@/lib/payments/razorpay";
 
 const statusSchema = z.object({
   purpose: z.enum(["food_order", "catering_advance"]),
@@ -71,7 +72,7 @@ export async function POST(req: NextRequest) {
           razorpayOrderId: enquiry.advanceRazorpayOrderId,
           razorpayPaymentId,
           eventType: `payment.${outcome}`,
-          amountPaise: Math.round(enquiry.advanceRequiredInr * 100),
+          amountPaise: inrToPaise(enquiry.advanceRequiredInr),
           currency: "INR",
           status: outcome,
           paymentMode: "test",
@@ -116,7 +117,7 @@ export async function POST(req: NextRequest) {
         razorpayOrderId: order.razorpayOrderId,
         razorpayPaymentId,
         eventType: `payment.${outcome}`,
-        amountPaise: Math.round(order.totalInr * 100),
+        amountPaise: inrToPaise(order.totalInr),
         currency: "INR",
         status: outcome,
         paymentMode: "test",
