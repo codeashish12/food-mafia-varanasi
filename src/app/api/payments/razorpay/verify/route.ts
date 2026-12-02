@@ -7,9 +7,13 @@ import {
   updateCateringEnquiry,
   updateOrderAdmin,
 } from "@/lib/data-store";
-import { grantBrowserOrderAccessCookie } from "@/lib/auth";
+import {
+  grantBrowserOrderAccessCookie,
+  hasConfiguredAdminSessionSecret,
+} from "@/lib/auth";
 import {
   getRazorpayErrorDetails,
+  getRazorpayRuntimeDiagnostics,
   getRazorpayTestClient,
   inrToPaise,
   verifyRazorpayCheckoutSignature,
@@ -38,6 +42,12 @@ export async function POST(req: NextRequest) {
   try {
     rzpClient = getRazorpayTestClient();
   } catch (cfgErr) {
+    console.error("POST /api/payments/razorpay/verify configuration failed", {
+      stage: "razorpay_configuration",
+      requestId: req.headers.get("x-vercel-id"),
+      ...getRazorpayRuntimeDiagnostics(),
+      errorType: cfgErr instanceof Error ? cfgErr.name : typeof cfgErr,
+    });
     return NextResponse.json(
       {
         error:
@@ -67,6 +77,26 @@ export async function POST(req: NextRequest) {
       razorpay_signature,
     } = parsed.data;
 
+    if (
+      purpose === "food_order" &&
+      process.env.NODE_ENV === "production" &&
+      !hasConfiguredAdminSessionSecret()
+    ) {
+      console.error("POST /api/payments/razorpay/verify configuration failed", {
+        stage: "browser_order_access_preflight",
+        requestId: req.headers.get("x-vercel-id"),
+        ...getRazorpayRuntimeDiagnostics(),
+        errorType: "MissingAdminSessionSecret",
+      });
+      return NextResponse.json(
+        {
+          error:
+            "Order access is not configured on this deployment. Set ADMIN_SESSION_SECRET to at least 16 non-whitespace characters.",
+        },
+        { status: 503 }
+      );
+    }
+
     if (purpose === "catering_advance") {
       const enquiry = await getCateringEnquiryByCode(referenceCode);
       if (!enquiry) {
@@ -85,6 +115,15 @@ export async function POST(req: NextRequest) {
           alreadyVerified: true,
           enquiry,
         });
+      }
+      if (enquiry.advancePaymentStatus === "paid") {
+        return NextResponse.json(
+          {
+            error:
+              "Catering advance is already paid with a different payment. Contact the restaurant for assistance.",
+          },
+          { status: 409 }
+        );
       }
 
       const storedOrderId = enquiry.advanceRazorpayOrderId;
@@ -189,10 +228,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Order not found." }, { status: 404 });
     }
 
-    if (
-      order.paymentStatus === "paid" &&
-      order.razorpayPaymentId === razorpay_payment_id
-    ) {
+    if (order.paymentStatus === "paid") {
+      if (order.razorpayPaymentId !== razorpay_payment_id) {
+        return NextResponse.json(
+          {
+            error:
+              "Order is already paid with a different payment. Contact the restaurant for assistance.",
+          },
+          { status: 409 }
+        );
+      }
       await grantBrowserOrderAccessCookie(order.orderCode);
       return NextResponse.json({
         verified: true,
@@ -309,12 +354,13 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     const details = getRazorpayErrorDetails(err);
     console.error("POST /api/payments/razorpay/verify failed", {
+      requestId: req.headers.get("x-vercel-id"),
+      ...getRazorpayRuntimeDiagnostics(),
       errorType: err instanceof Error ? err.name : typeof err,
       providerStatusCode: details.statusCode ?? null,
       providerCode: details.code ?? null,
       providerDescription: details.description ?? null,
       providerReason: details.reason ?? null,
-      errorMessage: details.message ?? null,
     });
     return NextResponse.json(
       {

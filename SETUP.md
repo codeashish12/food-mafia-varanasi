@@ -23,10 +23,12 @@ When Supabase environment variables are left blank, the application uses a local
 ## 2. Production Supabase Setup (PostgreSQL, Auth & Storage)
 
 1. Create a project on [Supabase](https://supabase.com).
-2. Run all three SQL migrations in order inside the **SQL Editor**:
+2. Run all SQL migrations in order inside the **SQL Editor**:
    - [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql)
    - [`supabase/migrations/002_full_platform_upgrade.sql`](supabase/migrations/002_full_platform_upgrade.sql)
    - [`supabase/migrations/003_media_assets_and_places.sql`](supabase/migrations/003_media_assets_and_places.sql)
+   - [`supabase/migrations/004_security_and_draft_gating.sql`](supabase/migrations/004_security_and_draft_gating.sql)
+   - [`supabase/migrations/005_razorpay_test_mode.sql`](supabase/migrations/005_razorpay_test_mode.sql)
 3. Create your admin/kitchen user(s) in **Authentication → Users**, then insert their UUID into `public.admin_profiles` with role `'owner'`, `'manager'`, or `'kitchen'`:
    ```sql
    insert into public.admin_profiles (id, email, full_name, role)
@@ -43,9 +45,12 @@ When Supabase environment variables are left blank, the application uses a local
 
 ---
 
-## 3. Payment Gateway & Future Integrations Status
+## 3. Razorpay Test Checkout & Future Integrations
 
-- **Online Payment (Razorpay):** Intentionally **disabled** at this stage. `src/lib/payments/provider.ts` provides the `PaymentProviderInterface` and `razorpayFutureProvider` stub; `orders.payment_status` is stored independently (`unpaid`, `cod_pending`, `test_unpaid`, `paid`, `refunded`). Unpaid orders are never marked paid.
+- **Razorpay:** Official Checkout is enabled in **Test Mode only** on Vercel Preview deployments. Set `RAZORPAY_KEY_ID`, its matching `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, and `PAYMENT_MODE=test` in the Vercel **Preview** environment, then redeploy. Vercel Production blocks Razorpay Test Mode; live payments are not enabled.
+- Vercel environment variables are deployment-scoped. `.env.local` is only for local development and does not override Vercel Preview or Production variables. After changing Preview variables, redeploy and check `/api/payments/razorpay/config` on that exact Preview URL; it returns deployment and presence flags only, never secrets.
+- Set `ADMIN_SESSION_SECRET` separately in Vercel environments, with at least 16 non-whitespace characters. Use a stable value across deployments of the same environment so signed order-access cookies remain verifiable. The create-order route checks this before making a Razorpay order.
+- Payment verification requires a valid checkout signature and a server-side Razorpay payment fetch that matches the stored order, INR amount, and `captured` status. Never mark an order paid from a browser response alone.
 - **WhatsApp Business Cloud API & Automated Hooks:** Event bus (`src/lib/integrations/automation.ts`) logs structured events (`order.placed`, `order.status_changed`, `catering.enquiry_received`, etc.) ready for future Meta WhatsApp Cloud API, PDF invoice dispatch, and live rider GPS integration without requiring paid credentials today.
 
 ---
