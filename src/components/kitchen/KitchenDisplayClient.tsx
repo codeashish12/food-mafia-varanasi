@@ -51,6 +51,7 @@ export function KitchenDisplayClient({
   const [orders, setOrders] = useState<KitchenOrderView[]>(initialOrders);
   const [soundEnabled, setSoundEnabled] = useState(initialSoundEnabled);
   const [view, setView] = useState<"active" | "completed">("active");
+  const [showTestTickets, setShowTestTickets] = useState(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const prevIdsRef = useRef<Set<string>>(new Set(initialOrders.map((o) => o.id)));
   const { pushToast } = useToast();
@@ -94,10 +95,13 @@ export function KitchenDisplayClient({
     }
   };
 
-  const activeOrders = orders.filter((o) =>
+  const visibleOrders = showTestTickets
+    ? orders
+    : orders.filter((o) => !o.isTestOrder);
+  const activeOrders = visibleOrders.filter((o) =>
     ["placed", "accepted", "preparing"].includes(o.status)
   );
-  const completedOrders = orders.filter((o) =>
+  const completedOrders = visibleOrders.filter((o) =>
     ["packed_ready", "out_for_delivery", "delivered"].includes(o.status)
   );
   const displayList = view === "active" ? activeOrders : completedOrders;
@@ -142,6 +146,17 @@ export function KitchenDisplayClient({
               }`}
             >
               Ready / History ({completedOrders.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowTestTickets((v) => !v)}
+              className={`border px-3 py-2 text-xs font-bold uppercase ${
+                showTestTickets
+                  ? "border-gold/50 bg-gold/15 text-gold"
+                  : "border-white/15 bg-obsidian text-cream/65"
+              }`}
+            >
+              {showTestTickets ? "Test Tickets: Shown" : "Live Ops Only"}
             </button>
             <button
               type="button"
@@ -217,13 +232,18 @@ export function KitchenDisplayClient({
                         <span className="font-mono text-base font-extrabold text-gold">
                           {ticket.orderCode}
                         </span>
-                        <div className="mt-1 flex items-center gap-2 text-[10px] font-bold uppercase">
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] font-bold uppercase">
                           <span className="bg-obsidian px-2 py-0.5 text-cream">
                             {ticket.orderType.replace("_", " ")}
                           </span>
                           {ticket.tableNumber && (
                             <span className="bg-gold px-2 py-0.5 text-obsidian">
                               TABLE {ticket.tableNumber}
+                            </span>
+                          )}
+                          {ticket.isTestOrder && (
+                            <span className="border border-gold/60 bg-gold/20 px-2 py-0.5 text-gold">
+                              TEST ORDER • DO NOT COOK REAL
                             </span>
                           )}
                           <span className="text-flame">

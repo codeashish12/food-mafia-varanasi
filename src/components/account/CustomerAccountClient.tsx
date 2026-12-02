@@ -34,6 +34,8 @@ export function CustomerAccountClient({
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [birthday, setBirthday] = useState("");
+  const [verifyOrderCode, setVerifyOrderCode] = useState("");
+  const [requireVerification, setRequireVerification] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const { addToCart, openDrawer } = useCart();
@@ -68,10 +70,20 @@ export function CustomerAccountClient({
       const res = await fetch("/api/account", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, phone, email, birthday }),
+        body: JSON.stringify({
+          name,
+          phone,
+          email,
+          birthday,
+          verifyOrderCode: verifyOrderCode || undefined,
+        }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Sign-in failed");
+      if (!res.ok) {
+        if (data.requireVerification) setRequireVerification(true);
+        throw new Error(data.error || "Sign-in failed");
+      }
+      setRequireVerification(false);
       setCustomer(data.customer);
       setOrders(data.orders ?? []);
       setLoyaltyEnabled(Boolean(data.loyaltyEnabled));
@@ -202,6 +214,22 @@ export function CustomerAccountClient({
                 />
               </div>
             </div>
+
+            {requireVerification && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-gold">
+                  Verify With Any Past Order ID *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={verifyOrderCode}
+                  onChange={(e) => setVerifyOrderCode(e.target.value)}
+                  placeholder="e.g. FM-ABC123"
+                  className="w-full border border-gold/40 bg-obsidian px-3.5 py-3 text-sm uppercase"
+                />
+              </div>
+            )}
 
             <button
               type="submit"

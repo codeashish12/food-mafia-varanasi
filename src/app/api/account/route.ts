@@ -11,6 +11,7 @@ import {
   getRestaurantSettings,
   upsertCustomerAccount,
 } from "@/lib/data-store";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 const accountSchema = z.object({
   name: z.string().trim().min(2, "Enter your name.").max(80),
@@ -22,6 +23,7 @@ const accountSchema = z.object({
   address: z.string().trim().max(300).optional(),
   birthday: z.string().trim().max(20).optional(),
   referredBy: z.string().trim().max(40).optional(),
+  verifyOrderCode: z.string().trim().max(40).optional(),
 });
 
 export async function GET() {
@@ -47,6 +49,15 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const ip = getClientIp(req.headers);
+  const limit = checkRateLimit(`customer-auth:${ip}`, 10, 60_000);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: "Too many account sign-in attempts. Please wait a minute." },
+      { status: 429 }
+    );
+  }
+
   try {
     const body = await req.json();
     const parsed = accountSchema.safeParse(body);
@@ -57,7 +68,38 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const customer = await upsertCustomerAccount(parsed.data);
+    const existingCustomer = await getCustomerByPhone(parsed.data.phone);
+    const existingOrders = existingCustomer
+      ? await getOrdersByPhone(existingCustomer.phone)
+      : [];
+
+    if (existingCustomer && existingOrders.length > 0) {
+      const code = parsed.data.verifyOrderCode?.trim().toUpperCase() ?? "";
+      const hasMatchingOrder =
+        code.length > 0 &&
+        existingOrders.some((o) => o.orderCode.toUpperCase() === code);
+
+      if (!hasMatchingOrder) {
+        return NextResponse.json(
+          {
+            error:
+              "An account with this mobile already has order history. Enter any past Order ID (e.g. FM-...) to verify ownership.",
+            requireVerification: true,
+          },
+          { status: 403 }
+        );
+      }
+    }
+
+    const customer = await upsertCustomerAccount({
+      name: existingCustomer ? existingCustomer.name : parsed.data.name,
+      phone: parsed.data.phone,
+      email: parsed.data.email,
+      address: parsed.data.address,
+      birthday: parsed.data.birthday,
+      referredBy: parsed.data.referredBy,
+    });
+
     await createCustomerSessionCookie({
       id: customer.id,
       name: customer.name,

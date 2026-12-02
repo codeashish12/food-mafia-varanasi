@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  CreditCard,
   FileText,
   Lock,
   MessageSquare,
@@ -32,6 +33,7 @@ import {
 import { useCart } from "@/components/providers/CartProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { buildWhatsAppOrderMessage, formatInr } from "@/lib/utils";
+import { openRazorpayCheckout } from "@/lib/payments/razorpay-client";
 
 const checkoutFormSchema = z
   .object({
@@ -52,7 +54,7 @@ const checkoutFormSchema = z
     deliveryAddress: z.string().trim().max(300).optional().default(""),
     specialInstructions: z.string().trim().max(300).optional().default(""),
     paymentMethod: z
-      .enum(["whatsapp_request", "cod", "pay_at_counter", "dev_test"])
+      .enum(["whatsapp_request", "cod", "pay_at_counter", "dev_test", "razorpay_test"])
       .default("whatsapp_request"),
   })
   .superRefine((data, ctx) => {
@@ -102,6 +104,14 @@ export function CartDrawer({
     whatsappMessage: string;
   } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [rzpConfig, setRzpConfig] = useState<{
+    configured: boolean;
+    blockedReason?: string | null;
+  }>({ configured: false });
+  const [paymentNotice, setPaymentNotice] = useState<{
+    type: "error" | "info";
+    text: string;
+  } | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState(() =>
     typeof crypto !== "undefined" ? crypto.randomUUID() : String(Date.now())
   );
@@ -140,6 +150,17 @@ export function CartDrawer({
 
   useEffect(() => {
     if (!isDrawerOpen) return;
+    fetch("/api/payments/razorpay/config")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg) => {
+        if (cfg) {
+          setRzpConfig({
+            configured: Boolean(cfg.configured),
+            blockedReason: cfg.blockedReason,
+          });
+        }
+      })
+      .catch(() => {});
     fetch("/api/account")
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -277,15 +298,54 @@ export function CartDrawer({
     }
 
     setSubmitting(true);
+    setPaymentNotice(null);
+
+    const finalizeSuccessfulOrder = (order: OrderRecord) => {
+      const whatsappMessage = buildWhatsAppOrderMessage({
+        items,
+        subtotalInr: order.subtotalInr,
+        discountInr: order.discountInr,
+        couponCode: order.couponCode,
+        taxInr: order.taxInr,
+        deliveryFeeInr: order.deliveryFeeInr,
+        totalInr: order.totalInr,
+        orderType: values.orderType,
+        tableNumber: tableSession?.tableNumber,
+        customerName: values.customerName,
+        customerPhone: values.customerPhone,
+        deliveryAddress: values.deliveryAddress,
+        deliveryZoneName: selectedZone?.name,
+        specialInstructions: values.specialInstructions,
+        settings,
+        orderCode: order.orderCode,
+      });
+
+      setSubmittedOrder({ order, whatsappMessage });
+      clearCart();
+      setAppliedCoupon(null);
+      setCouponInput("");
+      setIdempotencyKey(crypto.randomUUID());
+      pushToast({
+        type: "success",
+        title: `Order ${order.orderCode} Confirmed`,
+        description:
+          order.paymentStatus === "paid"
+            ? "Test payment verified! Track kitchen status or download PDF invoice."
+            : "Track live kitchen progress or view invoice.",
+      });
+    };
+
     try {
-      const payload = {
+      const basePayload = {
         ...values,
         couponCode: appliedCoupon?.code ?? "",
         tableNumber: tableSession?.tableNumber ?? "",
         tableToken: tableSession?.tableToken ?? "",
         idempotencyKey,
         channel:
-          values.paymentMethod === "dev_test"
+          values.paymentMethod === "razorpay_test"
+            ? ("razorpay_test" as const)
+            : values.paymentMethod === "dev_test"
             ? ("dev_test" as const)
             : values.orderType === "dine_in"
             ? ("qr_table" as const)
@@ -303,45 +363,153 @@ export function CartDrawer({
         })),
       };
 
+      // Official Razorpay Standard Web Checkout (TEST MODE ONLY)
+      if (values.paymentMethod === "razorpay_test") {
+        const initRes = await fetch("/api/payments/razorpay/create-order", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(basePayload),
+        });
+        const initData = await initRes.json();
+        if (!initRes.ok) {
+          throw new Error(
+            initData.error || "Unable to initialize Razorpay Test checkout."
+          );
+        }
+
+        if (initData.alreadyPaid && initData.order) {
+          finalizeSuccessfulOrder(initData.order);
+          setSubmitting(false);
+          return;
+        }
+
+        let terminalHandled = false;
+        const opened = await openRazorpayCheckout(
+          {
+            key: initData.keyId,
+            amount: initData.amountPaise,
+            currency: initData.currency,
+            name: `${settings.restaurantName} (TEST MODE)`,
+            description: `Order ${initData.referenceCode} — No real money collected`,
+            order_id: initData.razorpayOrderId,
+            prefill: {
+              name: values.customerName,
+              contact: values.customerPhone,
+            },
+            notes: {
+              mode: "test",
+              orderCode: initData.referenceCode,
+            },
+            theme: { color: "#D71932" },
+            modal: {
+              ondismiss: async () => {
+                if (terminalHandled) return;
+                terminalHandled = true;
+                await fetch("/api/payments/razorpay/status", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    purpose: "food_order",
+                    referenceCode: initData.referenceCode,
+                    outcome: "cancelled",
+                    customerPhone: values.customerPhone,
+                    reason: "Checkout closed by customer before payment completion.",
+                  }),
+                }).catch(() => {});
+                setPaymentNotice({
+                  type: "info",
+                  text: `Payment cancelled for ${initData.referenceCode}. Your cart is intact—click Pay Online to retry.`,
+                });
+                setIdempotencyKey(crypto.randomUUID());
+                setSubmitting(false);
+              },
+            },
+            handler: async (rzpResponse) => {
+              terminalHandled = true;
+              try {
+                const verifyRes = await fetch("/api/payments/razorpay/verify", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    purpose: "food_order",
+                    referenceCode: initData.referenceCode,
+                    razorpay_order_id: rzpResponse.razorpay_order_id,
+                    razorpay_payment_id: rzpResponse.razorpay_payment_id,
+                    razorpay_signature: rzpResponse.razorpay_signature,
+                  }),
+                });
+                const verifyData = await verifyRes.json();
+                if (!verifyRes.ok || !verifyData.verified) {
+                  throw new Error(
+                    verifyData.error || "Payment verification failed."
+                  );
+                }
+                finalizeSuccessfulOrder(verifyData.order);
+              } catch (vErr) {
+                const msg =
+                  vErr instanceof Error
+                    ? vErr.message
+                    : "Unable to verify payment signature.";
+                setPaymentNotice({ type: "error", text: msg });
+                pushToast({
+                  type: "error",
+                  title: "Verification Failed",
+                  description: msg,
+                });
+                setIdempotencyKey(crypto.randomUUID());
+              } finally {
+                setSubmitting(false);
+              }
+            },
+          },
+          async (failedRes) => {
+            if (terminalHandled) return;
+            terminalHandled = true;
+            const desc =
+              failedRes?.error?.description ||
+              failedRes?.error?.reason ||
+              "Test payment failed in Razorpay checkout.";
+            await fetch("/api/payments/razorpay/status", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                purpose: "food_order",
+                referenceCode: initData.referenceCode,
+                outcome: "failed",
+                customerPhone: values.customerPhone,
+                razorpayPaymentId: failedRes?.error?.metadata?.payment_id,
+                reason: desc,
+              }),
+            }).catch(() => {});
+            setPaymentNotice({
+              type: "error",
+              text: `${desc} (Order ${initData.referenceCode} not confirmed — click Pay Online to retry.)`,
+            });
+            setIdempotencyKey(crypto.randomUUID());
+            setSubmitting(false);
+          }
+        );
+
+        if (!opened) {
+          throw new Error(
+            "Unable to load Razorpay Checkout script. Check browser script/network permissions."
+          );
+        }
+        return;
+      }
+
       const res = await fetch("/api/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(basePayload),
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || "Unable to submit order request.");
       }
 
-      const whatsappMessage = buildWhatsAppOrderMessage({
-        items,
-        subtotalInr: data.order.subtotalInr,
-        discountInr: data.order.discountInr,
-        couponCode: data.order.couponCode,
-        taxInr: data.order.taxInr,
-        deliveryFeeInr: data.order.deliveryFeeInr,
-        totalInr: data.order.totalInr,
-        orderType: values.orderType,
-        tableNumber: tableSession?.tableNumber,
-        customerName: values.customerName,
-        customerPhone: values.customerPhone,
-        deliveryAddress: values.deliveryAddress,
-        deliveryZoneName: selectedZone?.name,
-        specialInstructions: values.specialInstructions,
-        settings,
-        orderCode: data.order.orderCode,
-      });
-
-      setSubmittedOrder({ order: data.order, whatsappMessage });
-      clearCart();
-      setAppliedCoupon(null);
-      setCouponInput("");
-      setIdempotencyKey(crypto.randomUUID());
-      pushToast({
-        type: "success",
-        title: `Order ${data.order.orderCode} Placed`,
-        description: "Track live kitchen progress or view invoice.",
-      });
+      finalizeSuccessfulOrder(data.order);
+      setSubmitting(false);
     } catch (err) {
       pushToast({
         type: "error",
@@ -349,7 +517,6 @@ export function CartDrawer({
         description:
           err instanceof Error ? err.message : "Please check your details.",
       });
-    } finally {
       setSubmitting(false);
     }
   };
@@ -421,6 +588,9 @@ export function CartDrawer({
                   <div className="border border-gold/40 bg-charcoal p-5">
                     <div className="flex items-center justify-between">
                       <span className="bg-gold/15 px-2.5 py-1 text-[11px] font-bold tracking-widest text-gold uppercase">
+                        {submittedOrder.order.paymentMode === "test"
+                          ? "TEST MODE • "
+                          : ""}
                         Order Placed • Payment:{" "}
                         {submittedOrder.order.paymentStatus.replace("_", " ")}
                       </span>
@@ -922,6 +1092,32 @@ export function CartDrawer({
                         Payment Option
                       </p>
 
+                      <label className="flex cursor-pointer items-center justify-between gap-2 border border-gold/35 bg-charcoal/80 p-2.5 text-xs">
+                        <span className="flex items-center gap-2 font-semibold text-cream">
+                          <input
+                            type="radio"
+                            value="razorpay_test"
+                            checked={paymentMethod === "razorpay_test"}
+                            onChange={() =>
+                              setValue("paymentMethod", "razorpay_test")
+                            }
+                          />
+                          <CreditCard className="h-3.5 w-3.5 text-gold" />
+                          <span>Pay Online (Razorpay Checkout)</span>
+                        </span>
+                        <span className="border border-gold/50 bg-gold/15 px-1.5 py-0.5 text-[9px] font-extrabold tracking-widest text-gold uppercase">
+                          TEST MODE
+                        </span>
+                      </label>
+
+                      {paymentMethod === "razorpay_test" &&
+                        !rzpConfig.configured && (
+                          <p className="border border-gold/25 bg-obsidian px-2.5 py-2 text-[11px] text-gold/90">
+                            {rzpConfig.blockedReason ??
+                              "Configure Razorpay Test Keys in .env.local to launch checkout modal."}
+                          </p>
+                        )}
+
                       <label className="flex cursor-pointer items-center gap-2 text-xs">
                         <input
                           type="radio"
@@ -976,14 +1172,26 @@ export function CartDrawer({
                         </label>
                       )}
 
-                      <div className="flex items-center gap-2 border-t border-white/10 pt-2 text-[11px] text-cream/45">
+                      <div className="flex items-center gap-2 border-t border-white/10 pt-2 text-[11px] text-gold/85">
                         <Lock className="h-3.5 w-3.5 shrink-0" />
                         <span>
-                          Online Payment (Razorpay) is currently disabled until
-                          merchant activation.
+                          Razorpay Standard Web Checkout runs strictly in TEST
+                          MODE only. No real money is collected.
                         </span>
                       </div>
                     </div>
+
+                    {paymentNotice && (
+                      <div
+                        className={`border p-3 text-xs ${
+                          paymentNotice.type === "error"
+                            ? "border-mafia-red/50 bg-mafia-red/15 text-cream"
+                            : "border-gold/40 bg-gold/10 text-gold"
+                        }`}
+                      >
+                        {paymentNotice.text}
+                      </div>
+                    )}
 
                     <details className="border border-white/10 bg-charcoal/50 p-3 text-xs">
                       <summary className="cursor-pointer font-semibold tracking-wider text-cream/75 uppercase">
@@ -1004,15 +1212,31 @@ export function CartDrawer({
                   type="submit"
                   form="checkout-order-form"
                   disabled={submitting || belowMinDelivery}
-                  className="flex w-full items-center justify-center gap-2 bg-mafia-red py-3.5 text-xs font-bold tracking-[0.18em] text-cream uppercase transition-colors hover:bg-flame disabled:opacity-50"
+                  className={`flex w-full items-center justify-center gap-2 py-3.5 text-xs font-extrabold tracking-[0.18em] uppercase transition-colors disabled:opacity-50 ${
+                    paymentMethod === "razorpay_test"
+                      ? "border border-gold bg-gradient-to-r from-mafia-red via-flame to-gold text-obsidian hover:brightness-110"
+                      : "bg-mafia-red text-cream hover:bg-flame"
+                  }`}
                 >
-                  {submitting
-                    ? "Placing Order..."
-                    : `Place Order • ${formatInr(totalInr)}`}
+                  {paymentMethod === "razorpay_test" ? (
+                    <>
+                      <CreditCard className="h-4 w-4" />
+                      <span>
+                        {submitting
+                          ? "Opening Test Checkout..."
+                          : `Pay Online (TEST MODE) • ${formatInr(totalInr)}`}
+                      </span>
+                    </>
+                  ) : submitting ? (
+                    "Placing Order..."
+                  ) : (
+                    `Place Order • ${formatInr(totalInr)}`
+                  )}
                 </button>
                 <p className="mt-2 text-center text-[11px] text-cream/55">
-                  Unpaid orders remain marked pending until paid at delivery or
-                  counter.
+                  {paymentMethod === "razorpay_test"
+                    ? "TEST MODE ONLY — Simulated Razorpay checkout; no real payment is charged."
+                    : "Unpaid orders remain marked pending until paid at delivery or counter."}
                 </p>
               </div>
             )}

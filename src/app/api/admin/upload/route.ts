@@ -19,7 +19,7 @@ const MAX_BYTES = 5 * 1024 * 1024; // 5 MB
 
 export async function POST(req: NextRequest) {
   const admin = await getAuthenticatedAdmin();
-  if (!admin) {
+  if (!admin || admin.role === "kitchen") {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

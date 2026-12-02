@@ -11,9 +11,12 @@ export type OrderStatus =
 
 export type PaymentStatus =
   | "unpaid"
+  | "pending"
   | "cod_pending"
   | "test_unpaid"
   | "paid"
+  | "failed"
+  | "cancelled"
   | "refunded";
 
 export type PaymentMethod =
@@ -21,6 +24,7 @@ export type PaymentMethod =
   | "cod"
   | "pay_at_counter"
   | "dev_test"
+  | "razorpay_test"
   | "razorpay_future";
 
 export type ReservationStatus =
@@ -85,6 +89,48 @@ export interface MealBuilderGroup {
   options: MealBuilderOption[];
 }
 
+export type MediaPermissionStatus =
+  | "authorized_owner"
+  | "google_places_api"
+  | "illustrative_pending_owner_upload";
+
+export type MediaApprovalStatus = "pending_approval" | "approved" | "rejected";
+
+export type MediaAssetCategory =
+  | "Hero"
+  | "Our Food"
+  | "Our Space"
+  | "Dining Experience"
+  | "Behind the Scenes"
+  | "Catering Events"
+  | "Exterior";
+
+export interface MediaAssetRecord {
+  id: string;
+  title: string;
+  imageUrl: string;
+  altText: string;
+  originalSourceUrl: string;
+  restaurantOutlet: string;
+  imageCategory: MediaAssetCategory;
+  permissionStatus: MediaPermissionStatus;
+  approvalStatus: MediaApprovalStatus;
+  sortOrder: number;
+  createdAt: string;
+}
+
+export interface SwiggyImportCandidate {
+  id: string;
+  name: string;
+  categoryName: string;
+  categorySlug: string;
+  suggestedDescription: string;
+  suggestedPriceInr: number | null;
+  isVeg: boolean;
+  sourceListingUrl: string;
+  status: "awaiting_owner_approval" | "approved" | "dismissed";
+}
+
 export interface RestaurantSettings {
   id: string;
   restaurantName: string;
@@ -106,6 +152,9 @@ export interface RestaurantSettings {
   hoursNote: string;
   services: string[];
   mapsPlusCode: string;
+  googlePlaceId: string;
+  heroImageUrl: string;
+  exteriorImageUrl: string;
   instagramUrl: string;
   instagramVerified: boolean;
   facebookUrl: string;
@@ -236,7 +285,17 @@ export interface OrderRecord {
   paymentStatus: PaymentStatus;
   paymentMethod: PaymentMethod;
   paymentReference?: string;
-  channel: "web_request" | "whatsapp_handoff" | "qr_table" | "dev_test";
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
+  razorpaySignatureVerified?: boolean;
+  paymentMode?: "offline" | "test";
+  paymentFailureReason?: string;
+  channel:
+    | "web_request"
+    | "whatsapp_handoff"
+    | "qr_table"
+    | "dev_test"
+    | "razorpay_test";
   assignedRiderId?: string;
   assignedRiderName?: string;
   assignedRiderPhone?: string;
@@ -258,6 +317,9 @@ export interface KitchenOrderView {
   tableNumber?: string;
   status: OrderStatus;
   specialInstructions: string;
+  isTestOrder?: boolean;
+  paymentMethod?: PaymentMethod;
+  paymentStatus?: PaymentStatus;
   items: {
     name: string;
     quantity: number;
@@ -334,7 +396,18 @@ export interface CateringEnquiry {
   quotationTotalInr: number;
   advanceRequiredInr: number;
   advancePaidInr: number;
-  advancePaymentStatus: "unpaid" | "recorded_offline";
+  advancePaymentStatus:
+    | "unpaid"
+    | "pending"
+    | "paid"
+    | "failed"
+    | "cancelled"
+    | "refunded"
+    | "recorded_offline";
+  advanceRazorpayOrderId?: string;
+  advanceRazorpayPaymentId?: string;
+  advancePaymentMode?: "offline" | "test";
+  isTestCateringPayment?: boolean;
   staffNotes: string;
   createdAt: string;
   updatedAt: string;
@@ -398,11 +471,30 @@ export interface EventLogRecord {
   createdAt: string;
 }
 
+export interface PaymentTransactionRecord {
+  id: string;
+  purpose: "food_order" | "catering_advance";
+  referenceCode: string;
+  razorpayOrderId: string;
+  razorpayPaymentId?: string;
+  webhookEventId?: string;
+  eventType: string;
+  amountPaise: number;
+  currency: string;
+  status: "created" | "pending" | "captured" | "failed" | "cancelled" | "refunded";
+  paymentMode: "test";
+  signatureVerified: boolean;
+  failureReason?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface StoreSnapshot {
   settings: RestaurantSettings;
   categories: MenuCategory[];
   menuItems: MenuItem[];
   orders: OrderRecord[];
+  paymentTransactions?: PaymentTransactionRecord[];
   reservations: ReservationRecord[];
   reviews: ReviewRecord[];
   gallery: GalleryItem[];
@@ -412,6 +504,8 @@ export interface StoreSnapshot {
   cateringEnquiries: CateringEnquiry[];
   customers: CustomerAccount[];
   eventLogs: EventLogRecord[];
+  mediaAssets: MediaAssetRecord[];
+  menuImportQueue: SwiggyImportCandidate[];
   localAdmin?: {
     email: string;
     passwordHash: string;

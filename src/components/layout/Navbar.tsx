@@ -41,7 +41,8 @@ export function Navbar({ settings }: { settings: RestaurantSettings }) {
     pathname.startsWith("/admin") ||
     pathname.startsWith("/kitchen") ||
     pathname.startsWith("/rider") ||
-    pathname.startsWith("/invoice")
+    pathname.startsWith("/invoice") ||
+    pathname.startsWith("/catering/quotation")
   ) {
     return null;
   }

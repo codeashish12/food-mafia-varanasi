@@ -17,6 +17,7 @@ import {
 const SESSION_COOKIE_NAME = "fm_admin_session";
 const RIDER_COOKIE_NAME = "fm_rider_session";
 const CUSTOMER_COOKIE_NAME = "fm_customer_session";
+const ORDER_ACCESS_COOKIE_NAME = "fm_order_access";
 
 const IS_SERVERLESS = Boolean(
   process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
@@ -327,4 +328,52 @@ export async function getAuthenticatedCustomer(): Promise<CustomerIdentity | nul
 export async function clearCustomerSessionCookie() {
   const cookieStore = await cookies();
   cookieStore.delete(CUSTOMER_COOKIE_NAME);
+}
+
+// Signed per-browser recent order access (allows immediate invoice/track after checkout)
+export async function grantBrowserOrderAccessCookie(orderCode: string) {
+  const normalized = orderCode.trim().toUpperCase();
+  if (!normalized) return;
+
+  const cookieStore = await cookies();
+  const existingToken = cookieStore.get(ORDER_ACCESS_COOKIE_NAME)?.value;
+  let existingCodes: string[] = [];
+  if (existingToken) {
+    const decoded = await verifyToken<{ codes: string[]; exp: number }>(
+      existingToken
+    );
+    if (decoded && Array.isArray(decoded.codes)) {
+      existingCodes = decoded.codes;
+    }
+  }
+
+  const nextCodes = Array.from(new Set([normalized, ...existingCodes])).slice(
+    0,
+    12
+  );
+  const token = await signPayload({
+    codes: nextCodes,
+    exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+  });
+
+  cookieStore.set(ORDER_ACCESS_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 7,
+  });
+}
+
+export async function hasBrowserOrderAccess(
+  orderCode: string
+): Promise<boolean> {
+  const normalized = orderCode.trim().toUpperCase();
+  if (!normalized) return false;
+  const cookieStore = await cookies();
+  const token = cookieStore.get(ORDER_ACCESS_COOKIE_NAME)?.value;
+  if (!token) return false;
+  const decoded = await verifyToken<{ codes: string[]; exp: number }>(token);
+  if (!decoded || !Array.isArray(decoded.codes)) return false;
+  return decoded.codes.includes(normalized);
 }

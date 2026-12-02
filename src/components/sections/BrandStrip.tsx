@@ -7,7 +7,7 @@ export function BrandStrip() {
   return (
     <div
       id="brand-strip"
-      className="group relative overflow-hidden border-y border-white/10 bg-charcoal py-4"
+      className="group relative w-full overflow-x-clip border-y border-white/10 bg-charcoal py-4"
     >
       <div className="flex w-max animate-marquee whitespace-nowrap group-hover:[animation-play-state:paused]">
         {[0, 1, 2, 3].map((idx) => (

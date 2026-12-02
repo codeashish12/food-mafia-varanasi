@@ -15,12 +15,13 @@ html {
   scroll-behavior: smooth;
   background-color: #080808;
   color: #f5ebdd;
+  overflow-x: clip;
 }
 
 body {
   background-color: #080808;
   color: #f5ebdd;
-  overflow-x: hidden;
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }

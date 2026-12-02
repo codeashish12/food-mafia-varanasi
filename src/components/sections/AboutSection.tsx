@@ -54,10 +54,10 @@ export function AboutSection({ settings }: { settings: RestaurantSettings }) {
               <div className="absolute bottom-5 left-5 right-5 flex items-center justify-between border-t border-white/15 pt-4">
                 <div>
                   <p className="text-[11px] font-bold tracking-[0.2em] text-gold uppercase">
-                    Visual Ambience Placeholder
+                    Sigra Dining Concept
                   </p>
                   <p className="mt-0.5 text-xs text-cream/75">
-                    Replaceable with verified interior photography in Admin
+                    Warm family dining near Vidyapeeth Road, Chhittupura
                   </p>
                 </div>
               </div>

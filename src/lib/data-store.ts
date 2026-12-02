@@ -11,12 +11,17 @@ import {
   EventLogRecord,
   GalleryItem,
   KitchenOrderView,
+  MediaAssetCategory,
+  MediaAssetRecord,
+  MediaApprovalStatus,
+  MediaPermissionStatus,
   MenuCategory,
   MenuItem,
   MoodTag,
   OrderRecord,
   OrderStatus,
   PaymentStatus,
+  PaymentTransactionRecord,
   ReservationRecord,
   ReservationStatus,
   RestaurantSettings,
@@ -27,6 +32,7 @@ import {
   RiderRecord,
   SpiceLevel,
   StoreSnapshot,
+  SwiggyImportCandidate,
 } from "@/types/restaurant";
 import { INITIAL_SEED_DATA } from "@/lib/seed-data";
 import {
@@ -122,6 +128,11 @@ function normalizeOrderRecord(o: Partial<OrderRecord>): OrderRecord {
     paymentStatus: (o.paymentStatus ?? "unpaid") as PaymentStatus,
     paymentMethod: (o.paymentMethod ?? "whatsapp_request") as OrderRecord["paymentMethod"],
     paymentReference: o.paymentReference,
+    razorpayOrderId: o.razorpayOrderId,
+    razorpayPaymentId: o.razorpayPaymentId,
+    razorpaySignatureVerified: Boolean(o.razorpaySignatureVerified),
+    paymentMode: o.paymentMode ?? (o.paymentMethod === "razorpay_test" ? "test" : "offline"),
+    paymentFailureReason: o.paymentFailureReason,
     channel: (o.channel ?? "web_request") as OrderRecord["channel"],
     assignedRiderId: o.assignedRiderId,
     assignedRiderName: o.assignedRiderName,
@@ -172,6 +183,10 @@ async function ensureLocalStore(): Promise<StoreSnapshot> {
       cateringEnquiries: parsed.cateringEnquiries ?? [],
       customers: parsed.customers ?? [],
       eventLogs: parsed.eventLogs ?? [],
+      paymentTransactions: parsed.paymentTransactions ?? [],
+      mediaAssets: parsed.mediaAssets ?? INITIAL_SEED_DATA.mediaAssets,
+      menuImportQueue:
+        parsed.menuImportQueue ?? INITIAL_SEED_DATA.menuImportQueue,
     };
     globalForStore.__foodMafiaMemoryStore = merged;
     return merged;
@@ -227,6 +242,11 @@ function mapSettingsRow(row: Record<string, unknown>): RestaurantSettings {
       ? (row.services as string[])
       : INITIAL_SEED_DATA.settings.services,
     mapsPlusCode: String(row.maps_plus_code ?? "8XCQ+H4, Varanasi"),
+    googlePlaceId: String(row.google_place_id ?? ""),
+    heroImageUrl: String(row.hero_image_url ?? "/images/hero-burger.jpg"),
+    exteriorImageUrl: String(
+      row.exterior_image_url ?? "/images/restaurant-interior.jpg"
+    ),
     instagramUrl: String(row.instagram_url ?? ""),
     instagramVerified: Boolean(row.instagram_verified),
     facebookUrl: String(row.facebook_url ?? ""),
@@ -357,6 +377,13 @@ function mapOrderRow(o: Record<string, unknown>): OrderRecord {
     paymentReference: o.payment_reference
       ? String(o.payment_reference)
       : undefined,
+    razorpayOrderId: o.razorpay_order_id ? String(o.razorpay_order_id) : undefined,
+    razorpayPaymentId: o.razorpay_payment_id ? String(o.razorpay_payment_id) : undefined,
+    razorpaySignatureVerified: Boolean(o.razorpay_signature_verified),
+    paymentMode: (o.payment_mode === "test" ? "test" : "offline") as OrderRecord["paymentMode"],
+    paymentFailureReason: o.payment_failure_reason
+      ? String(o.payment_failure_reason)
+      : undefined,
     channel: (o.channel ?? "web_request") as OrderRecord["channel"],
     assignedRiderId: o.assigned_rider_id
       ? String(o.assigned_rider_id)
@@ -467,6 +494,7 @@ export async function getPublicBootstrapData(): Promise<{
   menuItems: MenuItem[];
   reviews: ReviewRecord[];
   gallery: GalleryItem[];
+  mediaAssets: MediaAssetRecord[];
   popularCombinations: {
     pairNames: [string, string];
     itemIds: [string, string];
@@ -476,32 +504,40 @@ export async function getPublicBootstrapData(): Promise<{
   if (isSupabaseAdminConfigured()) {
     try {
       const supabase = createSupabaseAdminClient()!;
-      const [settingsRes, catsRes, itemsRes, reviewsRes, galleryRes, ordersRes] =
-        await Promise.all([
-          supabase
-            .from("restaurant_settings")
-            .select("*")
-            .eq("id", "default")
-            .maybeSingle(),
-          supabase
-            .from("menu_categories")
-            .select("*")
-            .eq("is_active", true)
-            .order("sort_order"),
-          supabase.from("menu_items").select("*").order("sort_order"),
-          supabase
-            .from("reviews")
-            .select("*")
-            .eq("status", "approved")
-            .order("created_at", { ascending: false }),
-          supabase.from("gallery_items").select("*").order("sort_order"),
-          supabase
-            .from("orders")
-            .select("id, order_code, status, items, created_at, updated_at")
-            .neq("status", "cancelled")
-            .order("created_at", { ascending: false })
-            .limit(100),
-        ]);
+      const [
+        settingsRes,
+        catsRes,
+        itemsRes,
+        reviewsRes,
+        galleryRes,
+        ordersRes,
+        mediaRes,
+      ] = await Promise.all([
+        supabase
+          .from("restaurant_settings")
+          .select("*")
+          .eq("id", "default")
+          .maybeSingle(),
+        supabase
+          .from("menu_categories")
+          .select("*")
+          .eq("is_active", true)
+          .order("sort_order"),
+        supabase.from("menu_items").select("*").order("sort_order"),
+        supabase
+          .from("reviews")
+          .select("*")
+          .eq("status", "approved")
+          .order("created_at", { ascending: false }),
+        supabase.from("gallery_items").select("*").order("sort_order"),
+        supabase
+          .from("orders")
+          .select("id, order_code, status, items, created_at, updated_at")
+          .neq("status", "cancelled")
+          .order("created_at", { ascending: false })
+          .limit(100),
+        supabase.from("media_assets").select("*").order("sort_order"),
+      ]);
 
       const settings = settingsRes.data
         ? mapSettingsRow(settingsRes.data)
@@ -543,6 +579,11 @@ export async function getPublicBootstrapData(): Promise<{
             }))
           : INITIAL_SEED_DATA.gallery;
 
+      const mediaAssets: MediaAssetRecord[] =
+        mediaRes.data && mediaRes.data.length > 0
+          ? mediaRes.data.map(mapMediaAssetRow)
+          : INITIAL_SEED_DATA.mediaAssets;
+
       const orders = (ordersRes.data ?? []).map((o) =>
         normalizeOrderRecord({
           id: String(o.id),
@@ -560,6 +601,7 @@ export async function getPublicBootstrapData(): Promise<{
         menuItems,
         reviews,
         gallery,
+        mediaAssets,
         popularCombinations: computePopularCombinations(orders, menuItems),
       };
     } catch (err) {
@@ -578,8 +620,29 @@ export async function getPublicBootstrapData(): Promise<{
     menuItems: menuItems.sort((a, b) => a.sortOrder - b.sortOrder),
     reviews: store.reviews.filter((r) => r.status === "approved"),
     gallery: store.gallery.sort((a, b) => a.sortOrder - b.sortOrder),
+    mediaAssets: store.mediaAssets.sort((a, b) => a.sortOrder - b.sortOrder),
     popularCombinations: computePopularCombinations(store.orders, menuItems),
   };
+}
+
+export async function getAllMenuItems(): Promise<MenuItem[]> {
+  if (isSupabaseAdminConfigured()) {
+    try {
+      const supabase = createSupabaseAdminClient()!;
+      const { data } = await supabase
+        .from("menu_items")
+        .select("*")
+        .order("sort_order");
+      if (data && data.length > 0) {
+        return data.map(mapMenuItemRow);
+      }
+      return INITIAL_SEED_DATA.menuItems;
+    } catch (err) {
+      console.error("Supabase getAllMenuItems failed, using fallback:", err);
+    }
+  }
+  const store = await ensureLocalStore();
+  return store.menuItems.sort((a, b) => a.sortOrder - b.sortOrder);
 }
 
 export async function getRestaurantSettings(): Promise<RestaurantSettings> {
@@ -635,6 +698,9 @@ export async function updateRestaurantSettings(
       hours_note: merged.hoursNote,
       services: merged.services,
       maps_plus_code: merged.mapsPlusCode,
+      google_place_id: merged.googlePlaceId,
+      hero_image_url: merged.heroImageUrl,
+      exterior_image_url: merged.exteriorImageUrl,
       instagram_url: merged.instagramUrl,
       instagram_verified: merged.instagramVerified,
       facebook_url: merged.facebookUrl,
@@ -697,6 +763,9 @@ export async function getAdminSnapshot(): Promise<
       cateringRes,
       customersRes,
       eventsRes,
+      mediaRes,
+      importRes,
+      txRes,
     ] = await Promise.all([
       supabase.from("restaurant_settings").select("*").eq("id", "default").maybeSingle(),
       supabase.from("menu_categories").select("*").order("sort_order"),
@@ -711,6 +780,9 @@ export async function getAdminSnapshot(): Promise<
       supabase.from("catering_enquiries").select("*").order("created_at", { ascending: false }),
       supabase.from("customers").select("*").order("created_at", { ascending: false }),
       supabase.from("event_logs").select("*").order("created_at", { ascending: false }).limit(50),
+      supabase.from("media_assets").select("*").order("sort_order"),
+      supabase.from("menu_import_queue").select("*"),
+      supabase.from("payment_transactions").select("*").order("created_at", { ascending: false }).limit(100),
     ]);
 
     return {
@@ -788,6 +860,31 @@ export async function getAdminSnapshot(): Promise<
         payload: (e.payload ?? {}) as Record<string, unknown>,
         createdAt: String(e.created_at),
       })),
+      mediaAssets:
+        mediaRes.data && mediaRes.data.length > 0
+          ? mediaRes.data.map(mapMediaAssetRow)
+          : INITIAL_SEED_DATA.mediaAssets,
+      menuImportQueue:
+        importRes.data && importRes.data.length > 0
+          ? importRes.data.map(mapImportRow)
+          : INITIAL_SEED_DATA.menuImportQueue,
+      paymentTransactions: (txRes.data ?? []).map((t) => ({
+        id: String(t.id),
+        purpose: t.purpose as PaymentTransactionRecord["purpose"],
+        referenceCode: String(t.reference_code),
+        razorpayOrderId: String(t.razorpay_order_id),
+        razorpayPaymentId: t.razorpay_payment_id ? String(t.razorpay_payment_id) : undefined,
+        webhookEventId: t.webhook_event_id ? String(t.webhook_event_id) : undefined,
+        eventType: String(t.event_type),
+        amountPaise: Number(t.amount_paise ?? 0),
+        currency: String(t.currency ?? "INR"),
+        status: t.status as PaymentTransactionRecord["status"],
+        paymentMode: "test",
+        signatureVerified: Boolean(t.signature_verified),
+        failureReason: t.failure_reason ? String(t.failure_reason) : undefined,
+        createdAt: String(t.created_at),
+        updatedAt: String(t.updated_at),
+      })),
     };
   }
 
@@ -832,6 +929,15 @@ function mapCateringRow(row: Record<string, unknown>): CateringEnquiry {
     advancePaidInr: Number(row.advance_paid_inr ?? 0),
     advancePaymentStatus: (row.advance_payment_status ??
       "unpaid") as CateringEnquiry["advancePaymentStatus"],
+    advanceRazorpayOrderId: row.advance_razorpay_order_id
+      ? String(row.advance_razorpay_order_id)
+      : undefined,
+    advanceRazorpayPaymentId: row.advance_razorpay_payment_id
+      ? String(row.advance_razorpay_payment_id)
+      : undefined,
+    advancePaymentMode:
+      row.advance_payment_mode === "test" ? "test" : "offline",
+    isTestCateringPayment: Boolean(row.is_test_catering_payment),
     staffNotes: String(row.staff_notes ?? ""),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
@@ -1028,6 +1134,12 @@ export async function createOrderRecord(
       status: record.status,
       payment_status: record.paymentStatus,
       payment_method: record.paymentMethod,
+      payment_reference: record.paymentReference || null,
+      razorpay_order_id: record.razorpayOrderId || null,
+      razorpay_payment_id: record.razorpayPaymentId || null,
+      razorpay_signature_verified: Boolean(record.razorpaySignatureVerified),
+      payment_mode: record.paymentMode || "offline",
+      payment_failure_reason: record.paymentFailureReason || null,
       channel: record.channel,
       delivery_otp: record.deliveryOtp || null,
       table_number: record.tableNumber || null,
@@ -1095,32 +1207,41 @@ export async function getOrdersByPhone(phone: string): Promise<OrderRecord[]> {
 }
 
 export async function getKitchenOrders(): Promise<KitchenOrderView[]> {
-  const orders = isSupabaseAdminConfigured()
-    ? await (async () => {
-        const supabase = createSupabaseAdminClient()!;
-        const { data } = await supabase
-          .from("orders")
-          .select(
-            "id, order_code, order_type, table_number, status, special_instructions, items, created_at, updated_at"
-          )
-          .neq("status", "cancelled")
-          .order("created_at", { ascending: false })
-          .limit(60);
-        return (data ?? []).map((o) =>
-          normalizeOrderRecord({
-            id: String(o.id),
-            orderCode: String(o.order_code),
-            orderType: o.order_type as OrderRecord["orderType"],
-            tableNumber: o.table_number ? String(o.table_number) : undefined,
-            status: normalizeOrderStatus(String(o.status)),
-            specialInstructions: String(o.special_instructions ?? ""),
-            items: (o.items ?? []) as OrderRecord["items"],
-            createdAt: String(o.created_at),
-            updatedAt: String(o.updated_at),
-          })
-        );
-      })()
-    : (await ensureLocalStore()).orders.filter((o) => o.status !== "cancelled");
+  const orders = (
+    isSupabaseAdminConfigured()
+      ? await (async () => {
+          const supabase = createSupabaseAdminClient()!;
+          const { data } = await supabase
+            .from("orders")
+            .select(
+              "id, order_code, order_type, table_number, status, special_instructions, items, is_test_order, payment_method, payment_status, created_at, updated_at"
+            )
+            .neq("status", "cancelled")
+            .order("created_at", { ascending: false })
+            .limit(60);
+          return (data ?? []).map((o) =>
+            normalizeOrderRecord({
+              id: String(o.id),
+              orderCode: String(o.order_code),
+              orderType: o.order_type as OrderRecord["orderType"],
+              tableNumber: o.table_number ? String(o.table_number) : undefined,
+              status: normalizeOrderStatus(String(o.status)),
+              specialInstructions: String(o.special_instructions ?? ""),
+              items: (o.items ?? []) as OrderRecord["items"],
+              isTestOrder: Boolean(o.is_test_order),
+              paymentMethod: (o.payment_method ??
+                "whatsapp_request") as OrderRecord["paymentMethod"],
+              paymentStatus: (o.payment_status ?? "unpaid") as PaymentStatus,
+              createdAt: String(o.created_at),
+              updatedAt: String(o.updated_at),
+            })
+          );
+        })()
+      : (await ensureLocalStore()).orders.filter((o) => o.status !== "cancelled")
+  ).filter(
+    (o) =>
+      o.paymentMethod !== "razorpay_test" || o.paymentStatus === "paid"
+  );
 
   return orders.map((o) => ({
     id: o.id,
@@ -1129,6 +1250,9 @@ export async function getKitchenOrders(): Promise<KitchenOrderView[]> {
     tableNumber: o.tableNumber,
     status: o.status,
     specialInstructions: o.specialInstructions,
+    isTestOrder: Boolean(o.isTestOrder),
+    paymentMethod: o.paymentMethod,
+    paymentStatus: o.paymentStatus,
     items: o.items.map((item) => ({
       name: item.name,
       quantity: item.quantity,
@@ -1146,6 +1270,9 @@ export async function updateOrderAdmin(
     status?: OrderStatus;
     paymentStatus?: PaymentStatus;
     paymentReference?: string;
+    razorpayPaymentId?: string;
+    razorpaySignatureVerified?: boolean;
+    paymentFailureReason?: string;
     assignedRiderId?: string;
     note?: string;
   }
@@ -1185,6 +1312,12 @@ export async function updateOrderAdmin(
     if (patch.paymentStatus) updatePayload.payment_status = patch.paymentStatus;
     if (patch.paymentReference !== undefined)
       updatePayload.payment_reference = patch.paymentReference;
+    if (patch.razorpayPaymentId !== undefined)
+      updatePayload.razorpay_payment_id = patch.razorpayPaymentId;
+    if (patch.razorpaySignatureVerified !== undefined)
+      updatePayload.razorpay_signature_verified = patch.razorpaySignatureVerified;
+    if (patch.paymentFailureReason !== undefined)
+      updatePayload.payment_failure_reason = patch.paymentFailureReason;
     if (assignedRider) {
       updatePayload.assigned_rider_id = assignedRider.id;
       updatePayload.assigned_rider_name = assignedRider.name;
@@ -1230,6 +1363,15 @@ export async function updateOrderAdmin(
     if (patch.paymentStatus) target.paymentStatus = patch.paymentStatus;
     if (patch.paymentReference !== undefined) {
       target.paymentReference = patch.paymentReference;
+    }
+    if (patch.razorpayPaymentId !== undefined) {
+      target.razorpayPaymentId = patch.razorpayPaymentId;
+    }
+    if (patch.razorpaySignatureVerified !== undefined) {
+      target.razorpaySignatureVerified = patch.razorpaySignatureVerified;
+    }
+    if (patch.paymentFailureReason !== undefined) {
+      target.paymentFailureReason = patch.paymentFailureReason;
     }
     if (assignedRider) {
       target.assignedRiderId = assignedRider.id;
@@ -1551,7 +1693,11 @@ export async function updateCateringEnquiry(
     quotationItems?: CateringQuotationLine[];
     advanceRequiredInr?: number;
     advancePaidInr?: number;
-    advancePaymentStatus?: "unpaid" | "recorded_offline";
+    advancePaymentStatus?: CateringEnquiry["advancePaymentStatus"];
+    advanceRazorpayOrderId?: string;
+    advanceRazorpayPaymentId?: string;
+    advancePaymentMode?: "offline" | "test";
+    isTestCateringPayment?: boolean;
     staffNotes?: string;
   }
 ): Promise<CateringEnquiry | null> {
@@ -1588,6 +1734,14 @@ export async function updateCateringEnquiry(
         advance_paid_inr: patch.advancePaidInr ?? current.advancePaidInr,
         advance_payment_status:
           patch.advancePaymentStatus ?? current.advancePaymentStatus,
+        advance_razorpay_order_id:
+          patch.advanceRazorpayOrderId ?? current.advanceRazorpayOrderId ?? null,
+        advance_razorpay_payment_id:
+          patch.advanceRazorpayPaymentId ?? current.advanceRazorpayPaymentId ?? null,
+        advance_payment_mode:
+          patch.advancePaymentMode ?? current.advancePaymentMode ?? "offline",
+        is_test_catering_payment:
+          patch.isTestCateringPayment ?? current.isTestCateringPayment ?? false,
         staff_notes: patch.staffNotes ?? current.staffNotes,
         updated_at: now,
       })
@@ -1619,6 +1773,14 @@ export async function updateCateringEnquiry(
     target.advancePaidInr = patch.advancePaidInr;
   if (patch.advancePaymentStatus)
     target.advancePaymentStatus = patch.advancePaymentStatus;
+  if (patch.advanceRazorpayOrderId !== undefined)
+    target.advanceRazorpayOrderId = patch.advanceRazorpayOrderId;
+  if (patch.advanceRazorpayPaymentId !== undefined)
+    target.advanceRazorpayPaymentId = patch.advanceRazorpayPaymentId;
+  if (patch.advancePaymentMode !== undefined)
+    target.advancePaymentMode = patch.advancePaymentMode;
+  if (patch.isTestCateringPayment !== undefined)
+    target.isTestCateringPayment = patch.isTestCateringPayment;
   if (patch.staffNotes !== undefined) target.staffNotes = patch.staffNotes;
   target.updatedAt = now;
   await saveLocalStore(store);
@@ -1630,6 +1792,185 @@ export async function updateCateringEnquiry(
     });
   }
   return target;
+}
+
+export async function getCateringEnquiryByCode(
+  enquiryCode: string
+): Promise<CateringEnquiry | null> {
+  const normalized = enquiryCode.trim().toUpperCase();
+  if (!normalized) return null;
+
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("catering_enquiries")
+      .select("*")
+      .ilike("enquiry_code", normalized)
+      .maybeSingle();
+    return data ? mapCateringRow(data) : null;
+  }
+
+  const store = await ensureLocalStore();
+  return (
+    store.cateringEnquiries.find(
+      (c) => c.enquiryCode.toUpperCase() === normalized
+    ) ?? null
+  );
+}
+
+export async function getOrderByRazorpayOrderId(
+  razorpayOrderId: string
+): Promise<OrderRecord | null> {
+  if (!razorpayOrderId) return null;
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("orders")
+      .select("*")
+      .eq("razorpay_order_id", razorpayOrderId)
+      .maybeSingle();
+    return data ? mapOrderRow(data) : null;
+  }
+  const store = await ensureLocalStore();
+  return (
+    store.orders.find((o) => o.razorpayOrderId === razorpayOrderId) ?? null
+  );
+}
+
+export async function getOrderByRazorpayPaymentId(
+  razorpayPaymentId: string
+): Promise<OrderRecord | null> {
+  if (!razorpayPaymentId) return null;
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("orders")
+      .select("*")
+      .eq("razorpay_payment_id", razorpayPaymentId)
+      .maybeSingle();
+    return data ? mapOrderRow(data) : null;
+  }
+  const store = await ensureLocalStore();
+  return (
+    store.orders.find((o) => o.razorpayPaymentId === razorpayPaymentId) ?? null
+  );
+}
+
+export async function getCateringByRazorpayOrderId(
+  razorpayOrderId: string
+): Promise<CateringEnquiry | null> {
+  if (!razorpayOrderId) return null;
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("catering_enquiries")
+      .select("*")
+      .eq("advance_razorpay_order_id", razorpayOrderId)
+      .maybeSingle();
+    return data ? mapCateringRow(data) : null;
+  }
+  const store = await ensureLocalStore();
+  return (
+    store.cateringEnquiries.find(
+      (c) => c.advanceRazorpayOrderId === razorpayOrderId
+    ) ?? null
+  );
+}
+
+export async function getCateringByRazorpayPaymentId(
+  razorpayPaymentId: string
+): Promise<CateringEnquiry | null> {
+  if (!razorpayPaymentId) return null;
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("catering_enquiries")
+      .select("*")
+      .eq("advance_razorpay_payment_id", razorpayPaymentId)
+      .maybeSingle();
+    return data ? mapCateringRow(data) : null;
+  }
+  const store = await ensureLocalStore();
+  return (
+    store.cateringEnquiries.find(
+      (c) => c.advanceRazorpayPaymentId === razorpayPaymentId
+    ) ?? null
+  );
+}
+
+export async function hasProcessedWebhookEvent(
+  webhookEventId: string
+): Promise<boolean> {
+  if (!webhookEventId) return false;
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("payment_transactions")
+      .select("id")
+      .eq("webhook_event_id", webhookEventId)
+      .maybeSingle();
+    return Boolean(data);
+  }
+  const store = await ensureLocalStore();
+  return Boolean(
+    (store.paymentTransactions ?? []).some(
+      (t) => t.webhookEventId === webhookEventId
+    )
+  );
+}
+
+export async function recordPaymentTransaction(
+  tx: Omit<PaymentTransactionRecord, "id" | "createdAt" | "updatedAt">
+): Promise<PaymentTransactionRecord> {
+  const now = new Date().toISOString();
+  const record: PaymentTransactionRecord = {
+    ...tx,
+    id: crypto.randomUUID(),
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { error } = await supabase.from("payment_transactions").insert({
+      id: record.id,
+      purpose: record.purpose,
+      reference_code: record.referenceCode,
+      razorpay_order_id: record.razorpayOrderId,
+      razorpay_payment_id: record.razorpayPaymentId || null,
+      webhook_event_id: record.webhookEventId || null,
+      event_type: record.eventType,
+      amount_paise: record.amountPaise,
+      currency: record.currency,
+      status: record.status,
+      payment_mode: record.paymentMode,
+      signature_verified: record.signatureVerified,
+      failure_reason: record.failureReason || null,
+      created_at: record.createdAt,
+      updated_at: record.updatedAt,
+    });
+    if (error && !error.message.includes("duplicate")) {
+      throw new Error(error.message);
+    }
+    return record;
+  }
+
+  const store = await ensureLocalStore();
+  if (!store.paymentTransactions) store.paymentTransactions = [];
+  if (
+    record.webhookEventId &&
+    store.paymentTransactions.some(
+      (t) => t.webhookEventId === record.webhookEventId
+    )
+  ) {
+    return record;
+  }
+  store.paymentTransactions.unshift(record);
+  if (store.paymentTransactions.length > 300) {
+    store.paymentTransactions = store.paymentTransactions.slice(0, 300);
+  }
+  await saveLocalStore(store);
+  return record;
 }
 
 // Customer Accounts & Mafia Club Loyalty
@@ -2031,3 +2372,103 @@ export async function setLocalAdminRecord(admin: {
   store.localAdmin = admin;
   await saveLocalStore(store);
 }
+
+function mapMediaAssetRow(row: Record<string, unknown>): MediaAssetRecord {
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    imageUrl: String(row.image_url),
+    altText: String(row.alt_text ?? ""),
+    originalSourceUrl: String(row.original_source_url ?? ""),
+    restaurantOutlet: String(
+      row.restaurant_outlet ?? "Food Mafia — Sigra, Varanasi (rest1046425)"
+    ),
+    imageCategory: row.image_category as MediaAssetCategory,
+    permissionStatus: row.permission_status as MediaPermissionStatus,
+    approvalStatus: row.approval_status as MediaApprovalStatus,
+    sortOrder: Number(row.sort_order ?? 0),
+    createdAt: String(row.created_at ?? new Date().toISOString()),
+  };
+}
+
+function mapImportRow(row: Record<string, unknown>): SwiggyImportCandidate {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    categoryName: String(row.category_name),
+    categorySlug: String(row.category_slug),
+    suggestedDescription: String(row.suggested_description ?? ""),
+    suggestedPriceInr:
+      row.suggested_price_inr !== null && row.suggested_price_inr !== undefined
+        ? Number(row.suggested_price_inr)
+        : null,
+    isVeg: Boolean(row.is_veg),
+    sourceListingUrl: String(row.source_listing_url ?? ""),
+    status: row.status as SwiggyImportCandidate["status"],
+  };
+}
+
+export async function upsertMediaAsset(
+  asset: Omit<MediaAssetRecord, "id" | "createdAt"> & { id?: string }
+): Promise<MediaAssetRecord> {
+  const record: MediaAssetRecord = {
+    ...asset,
+    id: asset.id || crypto.randomUUID(),
+    createdAt: new Date().toISOString(),
+  };
+
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { error } = await supabase.from("media_assets").upsert({
+      id: record.id,
+      title: record.title,
+      image_url: record.imageUrl,
+      alt_text: record.altText,
+      original_source_url: record.originalSourceUrl,
+      restaurant_outlet: record.restaurantOutlet,
+      image_category: record.imageCategory,
+      permission_status: record.permissionStatus,
+      approval_status: record.approvalStatus,
+      sort_order: record.sortOrder,
+      created_at: record.createdAt,
+    });
+    if (error) throw new Error(error.message);
+    return record;
+  }
+
+  const store = await ensureLocalStore();
+  const idx = store.mediaAssets.findIndex((m) => m.id === record.id);
+  if (idx >= 0) store.mediaAssets[idx] = { ...store.mediaAssets[idx], ...record };
+  else store.mediaAssets.push(record);
+  await saveLocalStore(store);
+  return record;
+}
+
+export async function deleteMediaAsset(id: string): Promise<void> {
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    await supabase.from("media_assets").delete().eq("id", id);
+    return;
+  }
+  const store = await ensureLocalStore();
+  store.mediaAssets = store.mediaAssets.filter((m) => m.id !== id);
+  await saveLocalStore(store);
+}
+
+export async function updateSwiggyImportStatus(
+  id: string,
+  status: SwiggyImportCandidate["status"]
+): Promise<void> {
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    await supabase.from("menu_import_queue").update({ status }).eq("id", id);
+    return;
+  }
+  const store = await ensureLocalStore();
+  const target = store.menuImportQueue.find((q) => q.id === id);
+  if (target) {
+    target.status = status;
+    await saveLocalStore(store);
+  }
+}
+

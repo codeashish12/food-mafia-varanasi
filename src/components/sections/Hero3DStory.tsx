@@ -177,8 +177,8 @@ export function Hero3DStory({ settings }: { settings: RestaurantSettings }) {
   const fallbackPhoto = (
     <div className="relative h-full w-full overflow-hidden border border-white/10 bg-charcoal shadow-[0_30px_90px_rgba(0,0,0,0.85)]">
       <Image
-        src="/images/hero-burger.jpg"
-        alt="Food Mafia gourmet stacked burger with flame-grilled char and melted cheddar"
+        src={settings.heroImageUrl || "/images/hero-burger.jpg"}
+        alt="Food Mafia Sigra gourmet burger photography"
         fill
         priority
         sizes="(max-width: 1024px) 100vw, 50vw"
@@ -233,16 +233,17 @@ export function Hero3DStory({ settings }: { settings: RestaurantSettings }) {
             </h1>
 
             <p className="mt-5 font-editorial text-2xl italic text-cream/95 sm:text-3xl">
-              Big Flavours. Bold Attitude.
+              Real Food. Bold Flavours. Made in Varanasi.
             </p>
 
             <p className="mt-4 max-w-xl text-base leading-relaxed text-cream/70 sm:text-lg">
-              Discover bold flavours, satisfying meals, and unforgettable food
-              moments in the heart of Varanasi. Your Hunger. Our Territory.
+              Authentic family dining on Vidyapeeth Road, Chhittupura, Sigra.
+              Experience real kitchen classics alongside our interactive 3D
+              culinary showcase.
             </p>
 
-            {/* Magnetic CTAs */}
-            <div className="mt-8 flex flex-wrap items-center gap-3.5">
+            {/* 4 Magnetic & Action CTAs */}
+            <div className="mt-8 flex flex-wrap items-center gap-3">
               <MagneticButton
                 onClick={() => {
                   if (itemCount > 0) {
@@ -253,25 +254,33 @@ export function Hero3DStory({ settings }: { settings: RestaurantSettings }) {
                       ?.scrollIntoView({ behavior: "smooth" });
                   }
                 }}
-                className="group inline-flex h-13 items-center gap-3 bg-mafia-red px-7 py-4 text-xs font-bold tracking-[0.18em] text-cream uppercase transition-colors hover:bg-flame"
+                className="group inline-flex h-12 items-center gap-2.5 bg-mafia-red px-6 py-3.5 text-xs font-bold tracking-[0.18em] text-cream uppercase transition-colors hover:bg-flame"
               >
-                <span>ORDER NOW</span>
+                <span>Order Now</span>
                 <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
               </MagneticButton>
 
               <MagneticButton
                 href="#menu"
-                className="inline-flex h-13 items-center gap-3 border border-cream/25 bg-charcoal/80 px-6 py-4 text-xs font-bold tracking-[0.18em] text-cream uppercase transition-colors hover:border-gold hover:text-gold"
+                className="inline-flex h-12 items-center gap-2 border border-cream/25 bg-charcoal/80 px-5 py-3.5 text-xs font-bold tracking-[0.16em] text-cream uppercase transition-colors hover:border-gold hover:text-gold"
               >
-                <span>EXPLORE MENU</span>
+                <span>Explore Menu</span>
+              </MagneticButton>
+
+              <MagneticButton
+                href="#contact"
+                className="inline-flex h-12 items-center gap-2 border border-white/15 bg-obsidian/80 px-5 py-3.5 text-xs font-bold tracking-[0.16em] text-cream/85 uppercase transition-colors hover:border-flame hover:text-cream"
+              >
+                <MapPin className="h-3.5 w-3.5 text-flame" />
+                <span>Visit Restaurant</span>
               </MagneticButton>
 
               <Link
                 href="/catering"
-                className="inline-flex h-13 items-center gap-2 border border-gold/40 bg-obsidian px-5 py-4 text-xs font-bold tracking-[0.18em] text-gold uppercase transition-colors hover:bg-gold hover:text-obsidian"
+                className="inline-flex h-12 items-center gap-2 border border-gold/40 bg-obsidian px-5 py-3.5 text-xs font-bold tracking-[0.16em] text-gold uppercase transition-colors hover:bg-gold hover:text-obsidian"
               >
                 <Crown className="h-3.5 w-3.5" />
-                <span>BOOK CATERING</span>
+                <span>Book Catering</span>
               </Link>
             </div>
 

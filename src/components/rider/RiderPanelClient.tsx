@@ -238,6 +238,11 @@ export function RiderPanelClient({
                     <span className="ml-2 border border-white/15 bg-obsidian px-2 py-0.5 text-[10px] font-bold uppercase">
                       {ORDER_STAGE_LABELS[order.status]}
                     </span>
+                    {order.isTestOrder && (
+                      <span className="ml-2 border border-gold/50 bg-gold/15 px-2 py-0.5 text-[10px] font-bold text-gold uppercase">
+                        TEST MODE
+                      </span>
+                    )}
                     <p className="mt-1 text-sm font-semibold">
                       {order.customerName}
                     </p>

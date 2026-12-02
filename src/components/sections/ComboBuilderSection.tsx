@@ -85,7 +85,7 @@ export function ComboBuilderSection({
         <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
           <div>
             <p className="font-editorial text-sm italic text-gold">
-              Pair Verified &amp; Sample Menu Dishes
+              Custom Meal Combinations
             </p>
             <h2 className="mt-2 font-display text-5xl font-extrabold tracking-tight text-cream uppercase sm:text-6xl">
               MAFIA <span className="text-mafia-red">COMBO BUILDER</span>
@@ -194,8 +194,8 @@ export function ComboBuilderSection({
               <div className="mt-3 space-y-2">
                 {desserts.length === 0 ? (
                   <p className="text-xs leading-relaxed text-cream/55">
-                    No desserts are currently listed on the confirmed menu.
-                    Add desserts in Admin to enable Step 4.
+                    No desserts are currently listed on the live menu. Select a
+                    main dish, side, or beverage above.
                   </p>
                 ) : (
                   desserts.map((d) => (

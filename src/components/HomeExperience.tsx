@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import {
-  GalleryItem,
+  MediaAssetRecord,
   MenuCategory,
   MenuItem,
   RestaurantSettings,
@@ -10,6 +10,7 @@ import {
 } from "@/types/restaurant";
 import { Hero3DStory } from "@/components/sections/Hero3DStory";
 import { BrandStrip } from "@/components/sections/BrandStrip";
+import { SignatureExperienceSection } from "@/components/sections/SignatureExperienceSection";
 import { MoodSelectorSection } from "@/components/sections/MoodSelectorSection";
 import { MafiaFavourites } from "@/components/sections/MafiaFavourites";
 import { DigitalMenuSection } from "@/components/sections/DigitalMenuSection";
@@ -18,6 +19,7 @@ import { ComboBuilderSection } from "@/components/sections/ComboBuilderSection";
 import { AboutSection } from "@/components/sections/AboutSection";
 import { GallerySection } from "@/components/sections/GallerySection";
 import { ReviewsSection } from "@/components/sections/ReviewsSection";
+import { SocialSection } from "@/components/sections/SocialSection";
 import { ReservationSection } from "@/components/sections/ReservationSection";
 import { LocationSection } from "@/components/sections/LocationSection";
 import {
@@ -31,7 +33,7 @@ interface HomeExperienceProps {
   categories: MenuCategory[];
   menuItems: MenuItem[];
   reviews: ReviewRecord[];
-  gallery: GalleryItem[];
+  mediaAssets: MediaAssetRecord[];
   popularCombinations: {
     pairNames: [string, string];
     itemIds: [string, string];
@@ -44,7 +46,7 @@ export function HomeExperience({
   categories,
   menuItems,
   reviews,
-  gallery,
+  mediaAssets,
   popularCombinations,
 }: HomeExperienceProps) {
   const [activeCategory, setActiveCategory] = useState("all");
@@ -56,6 +58,7 @@ export function HomeExperience({
       <CinematicParticles />
       <Hero3DStory settings={settings} />
       <BrandStrip />
+      <SignatureExperienceSection menuItems={menuItems} />
       <MoodSelectorSection menuItems={menuItems} />
       <MafiaFavourites
         onSelectCategory={setActiveCategory}
@@ -73,8 +76,9 @@ export function HomeExperience({
       <MealBuilderSection menuItems={menuItems} />
       <ComboBuilderSection settings={settings} menuItems={menuItems} />
       <AboutSection settings={settings} />
-      <GallerySection items={gallery} />
+      <GallerySection mediaAssets={mediaAssets} />
       <ReviewsSection settings={settings} initialReviews={reviews} />
+      <SocialSection settings={settings} />
       <ReservationSection settings={settings} />
       <LocationSection settings={settings} />
 

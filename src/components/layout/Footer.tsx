@@ -1,13 +1,10 @@
 import React from "react";
 import Link from "next/link";
 import {
-  ChefHat,
   Clock,
   MapPin,
   Navigation,
   Phone,
-  ShieldCheck,
-  Truck,
 } from "lucide-react";
 import { RestaurantSettings } from "@/types/restaurant";
 
@@ -218,33 +215,6 @@ export function Footer({ settings }: { settings: RestaurantSettings }) {
                     className="text-xs hover:text-flame"
                   >
                     Ordering &amp; Cancellation Policy
-                  </Link>
-                </div>
-              </div>
-
-              <div className="pt-3 space-y-1.5 border-t border-white/10">
-                <div>
-                  <Link
-                    href="/admin"
-                    className="inline-flex items-center gap-1.5 text-xs text-cream/60 hover:text-gold"
-                  >
-                    <ShieldCheck className="h-3.5 w-3.5" /> Admin Dashboard
-                  </Link>
-                </div>
-                <div>
-                  <Link
-                    href="/kitchen"
-                    className="inline-flex items-center gap-1.5 text-xs text-cream/60 hover:text-gold"
-                  >
-                    <ChefHat className="h-3.5 w-3.5" /> Kitchen Display (KDS)
-                  </Link>
-                </div>
-                <div>
-                  <Link
-                    href="/rider"
-                    className="inline-flex items-center gap-1.5 text-xs text-cream/60 hover:text-gold"
-                  >
-                    <Truck className="h-3.5 w-3.5" /> Rider Panel
                   </Link>
                 </div>
               </div>

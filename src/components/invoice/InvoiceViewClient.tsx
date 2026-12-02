@@ -18,6 +18,12 @@ export function InvoiceViewClient({
   const [mode, setMode] = useState<LayoutMode>("a4");
 
   const isPaid = order.paymentStatus === "paid";
+  const isTestInvoice = Boolean(
+    order.isTestOrder ||
+      order.paymentMethod === "razorpay_test" ||
+      order.paymentMethod === "dev_test" ||
+      order.paymentMode === "test"
+  );
 
   return (
     <div className="min-h-screen bg-obsidian px-4 py-8 text-cream print:bg-white print:p-0 print:text-black">
@@ -64,12 +70,27 @@ export function InvoiceViewClient({
 
       {/* Printable Invoice Surface */}
       <div
-        className={`mx-auto bg-white text-neutral-900 shadow-2xl print:shadow-none ${
+        className={`relative mx-auto overflow-hidden bg-white text-neutral-900 shadow-2xl print:shadow-none ${
           mode === "thermal" || mode === "kot"
             ? "max-w-[320px] p-4 font-mono text-xs"
             : "max-w-3xl p-8 sm:p-12"
         }`}
       >
+        {isTestInvoice && (
+          <>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden opacity-[0.09] select-none"
+            >
+              <p className="-rotate-30 text-center font-display text-4xl font-extrabold tracking-[0.18em] text-red-700 uppercase sm:text-5xl">
+                TEST INVOICE — NO REAL MONEY COLLECTED
+              </p>
+            </div>
+            <div className="mb-4 border-2 border-dashed border-red-700 bg-red-50 px-3 py-2 text-center text-[11px] font-extrabold tracking-widest text-red-800 uppercase">
+              TEST INVOICE — NO REAL MONEY COLLECTED
+            </div>
+          </>
+        )}
         {mode === "kot" ? (
           <div className="space-y-3">
             <div className="border-b border-dashed border-black pb-2 text-center">
@@ -157,14 +178,30 @@ export function InvoiceViewClient({
                 <p className="font-bold">
                   Payment Status:{" "}
                   {isPaid
-                    ? "PAID"
+                    ? isTestInvoice
+                      ? "PAID (TEST MODE)"
+                      : "PAID"
                     : order.paymentStatus === "cod_pending"
                     ? "CASH ON DELIVERY (UNPAID)"
+                    : order.paymentStatus === "failed"
+                    ? "PAYMENT FAILED"
+                    : order.paymentStatus === "cancelled"
+                    ? "PAYMENT CANCELLED"
                     : order.paymentStatus === "test_unpaid"
                     ? "DEV TEST ORDER (UNPAID)"
                     : "UNPAID / PENDING"}
                 </p>
-                {order.paymentReference && (
+                {order.razorpayOrderId && (
+                  <p className="font-mono text-[11px] text-neutral-600">
+                    RZP Order: {order.razorpayOrderId}
+                  </p>
+                )}
+                {order.razorpayPaymentId && (
+                  <p className="font-mono text-[11px] text-neutral-700">
+                    RZP Payment: {order.razorpayPaymentId}
+                  </p>
+                )}
+                {order.paymentReference && !order.razorpayPaymentId && (
                   <p>Ref: {order.paymentReference}</p>
                 )}
               </div>

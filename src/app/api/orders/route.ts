@@ -2,18 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   createOrderRecord,
   findOrderByIdempotencyKey,
-  getPublicBootstrapData,
   upsertCustomerAccount,
-  validateCoupon,
-  verifyTableToken,
 } from "@/lib/data-store";
+import { grantBrowserOrderAccessCookie } from "@/lib/auth";
 import { orderRequestSchema } from "@/lib/validation";
+import { computeServerOrderPricing } from "@/lib/pricing";
 import { generateDeliveryOtp, generateShortCode } from "@/lib/utils";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
-import {
-  razorpayFutureProvider,
-  resolveInitialPaymentState,
-} from "@/lib/payments/provider";
+import { resolveInitialPaymentState } from "@/lib/payments/provider";
 
 export async function POST(req: NextRequest) {
   const ip = getClientIp(req.headers);
@@ -40,18 +36,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (parsed.data.paymentMethod === "razorpay_future") {
-      const stub = await razorpayFutureProvider.createPaymentIntent({
-        orderCode: "PENDING",
-        amountInr: 0,
-        customerName: parsed.data.customerName,
-        customerPhone: parsed.data.customerPhone,
-        purpose: "food_order",
-      });
-      return NextResponse.json({ error: stub.message }, { status: 400 });
+    if (
+      parsed.data.paymentMethod === "razorpay_future" ||
+      parsed.data.paymentMethod === "razorpay_test"
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "Use /api/payments/razorpay/create-order to initialize Razorpay Test Mode checkout.",
+        },
+        { status: 400 }
+      );
     }
 
-    // Duplicate order protection
     if (parsed.data.idempotencyKey) {
       const existing = await findOrderByIdempotencyKey(
         parsed.data.idempotencyKey
@@ -65,128 +62,25 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const { settings, menuItems } = await getPublicBootstrapData();
-    const itemMap = new Map(menuItems.map((m) => [m.id, m]));
+    const isTestOrder =
+      parsed.data.paymentMethod === "dev_test" &&
+      process.env.NODE_ENV !== "production";
 
-    // Validate QR Table token for dine-in orders
-    let verifiedTableNumber = "";
-    if (parsed.data.orderType === "dine_in") {
-      const table = await verifyTableToken(
-        parsed.data.tableNumber,
-        parsed.data.tableToken
-      );
-      if (!table) {
-        return NextResponse.json(
-          {
-            error:
-              "Invalid or inactive Table QR token. Please scan the QR code placed at your table.",
-          },
-          { status: 403 }
-        );
-      }
-      verifiedTableNumber = table.tableNumber;
-    }
-
-    // Recompute prices server-side
-    let subtotalInr = 0;
-    const verifiedItems = parsed.data.items.map((reqItem) => {
-      const dbItem = itemMap.get(reqItem.menuItemId);
-      if (dbItem && !dbItem.isAvailable) {
-        throw new Error(`${dbItem.name} is currently unavailable.`);
-      }
-      const basePrice = dbItem ? dbItem.priceInr : reqItem.unitPriceInr;
-      const optionMap = new Map(
-        (dbItem?.customizationOptions ?? []).map((o) => [o.id, o])
-      );
-      const safeOptions = reqItem.selectedOptions.map((opt) => {
-        return optionMap.get(opt.id) ?? opt;
-      });
-      const optionDelta = safeOptions.reduce(
-        (sum, opt) => sum + opt.priceDeltaInr,
-        0
-      );
-      const unitTotal = basePrice + optionDelta;
-      subtotalInr += unitTotal * reqItem.quantity;
-
-      return {
-        menuItemId: reqItem.menuItemId,
-        name: dbItem ? dbItem.name : reqItem.name,
-        unitPriceInr: unitTotal,
-        quantity: reqItem.quantity,
-        selectedOptions: safeOptions,
-        specialInstructions: reqItem.specialInstructions,
-        isDemo: dbItem ? dbItem.isDemo : reqItem.isDemo,
-      };
+    const pricing = await computeServerOrderPricing({
+      orderType: parsed.data.orderType,
+      deliveryZoneId: parsed.data.deliveryZoneId,
+      couponCode: parsed.data.couponCode,
+      tableNumber: parsed.data.tableNumber,
+      tableToken: parsed.data.tableToken,
+      allowDraftItems: isTestOrder,
+      items: parsed.data.items,
     });
-
-    // Delivery zone & minimum order validation
-    let deliveryFeeInr = 0;
-    let deliveryZoneId: string | undefined;
-    let deliveryZoneName: string | undefined;
-    let estimatedDeliveryMinutes: number | undefined;
-
-    if (parsed.data.orderType === "delivery") {
-      if (settings.minOrderInr > 0 && subtotalInr < settings.minOrderInr) {
-        return NextResponse.json(
-          {
-            error: `Minimum order value for delivery is ₹${settings.minOrderInr}.`,
-          },
-          { status: 400 }
-        );
-      }
-
-      const activeZones = settings.deliveryZones.filter((z) => z.isActive);
-      const matchedZone = activeZones.find(
-        (z) => z.id === parsed.data.deliveryZoneId
-      );
-      if (activeZones.length > 0 && !matchedZone) {
-        return NextResponse.json(
-          { error: "Please select an active delivery zone in Varanasi." },
-          { status: 400 }
-        );
-      }
-
-      if (matchedZone) {
-        deliveryZoneId = matchedZone.id;
-        deliveryZoneName = matchedZone.name;
-        estimatedDeliveryMinutes = matchedZone.estimatedMinutes;
-        deliveryFeeInr = matchedZone.feeInr;
-      } else if (settings.deliveryFeeVerified) {
-        deliveryFeeInr = settings.deliveryFeeInr;
-      }
-    }
-
-    // Coupon validation
-    let discountInr = 0;
-    let appliedCouponCode: string | undefined;
-    if (parsed.data.couponCode) {
-      const couponCheck = await validateCoupon(
-        parsed.data.couponCode,
-        subtotalInr
-      );
-      if (!couponCheck.valid) {
-        return NextResponse.json(
-          { error: couponCheck.reason || "Invalid coupon code." },
-          { status: 400 }
-        );
-      }
-      discountInr = couponCheck.discountInr;
-      appliedCouponCode = couponCheck.coupon?.code;
-    }
-
-    const taxableBase = Math.max(0, subtotalInr - discountInr);
-    const taxInr =
-      settings.taxesVerified && settings.taxRatePercent > 0
-        ? Math.round((taxableBase * settings.taxRatePercent) / 100)
-        : 0;
-    const totalInr = taxableBase + taxInr + deliveryFeeInr;
 
     const { paymentMethod, paymentStatus } = resolveInitialPaymentState({
       method: parsed.data.paymentMethod,
-      codEnabled: settings.codEnabled,
+      codEnabled: pricing.settings.codEnabled,
     });
 
-    // Link / upsert customer profile for order history
     const customer = await upsertCustomerAccount({
       name: parsed.data.customerName,
       phone: parsed.data.customerPhone,
@@ -195,9 +89,6 @@ export async function POST(req: NextRequest) {
           ? parsed.data.deliveryAddress
           : undefined,
     });
-
-    const isTestOrder =
-      paymentMethod === "dev_test" && process.env.NODE_ENV !== "production";
 
     const order = await createOrderRecord({
       orderCode: generateShortCode("FM"),
@@ -209,33 +100,37 @@ export async function POST(req: NextRequest) {
         parsed.data.orderType === "delivery"
           ? parsed.data.deliveryAddress
           : "",
-      deliveryZoneId,
-      deliveryZoneName,
-      estimatedDeliveryMinutes,
+      deliveryZoneId: pricing.deliveryZoneId,
+      deliveryZoneName: pricing.deliveryZoneName,
+      estimatedDeliveryMinutes: pricing.estimatedDeliveryMinutes,
       specialInstructions: parsed.data.specialInstructions,
-      items: verifiedItems,
-      subtotalInr,
-      discountInr,
-      couponCode: appliedCouponCode,
-      taxInr,
-      deliveryFeeInr,
-      totalInr,
+      items: pricing.verifiedItems,
+      subtotalInr: pricing.subtotalInr,
+      discountInr: pricing.discountInr,
+      couponCode: pricing.appliedCouponCode,
+      taxInr: pricing.taxInr,
+      deliveryFeeInr: pricing.deliveryFeeInr,
+      totalInr: pricing.totalInr,
       status: "placed",
       paymentStatus,
       paymentMethod,
+      paymentMode: "offline",
       channel: isTestOrder
         ? "dev_test"
         : parsed.data.orderType === "dine_in"
         ? "qr_table"
         : parsed.data.channel,
       deliveryOtp:
-        parsed.data.orderType === "delivery" && settings.requireDeliveryOtp
+        parsed.data.orderType === "delivery" &&
+        pricing.settings.requireDeliveryOtp
           ? generateDeliveryOtp()
           : undefined,
-      tableNumber: verifiedTableNumber || undefined,
+      tableNumber: pricing.verifiedTableNumber || undefined,
       isTestOrder,
       idempotencyKey: parsed.data.idempotencyKey || undefined,
     });
+
+    await grantBrowserOrderAccessCookie(order.orderCode);
 
     return NextResponse.json(
       {
@@ -246,6 +141,12 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
+    const status =
+      error instanceof Error &&
+      "statusCode" in error &&
+      typeof (error as Error & { statusCode?: number }).statusCode === "number"
+        ? (error as Error & { statusCode: number }).statusCode
+        : 400;
     console.error("POST /api/orders failed:", error);
     return NextResponse.json(
       {
@@ -254,7 +155,7 @@ export async function POST(req: NextRequest) {
             ? error.message
             : "Unable to submit order request right now.",
       },
-      { status: 400 }
+      { status }
     );
   }
 }

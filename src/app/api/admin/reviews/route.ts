@@ -11,7 +11,7 @@ const patchReviewSchema = z.object({
 
 export async function PATCH(req: NextRequest) {
   const admin = await getAuthenticatedAdmin();
-  if (!admin) {
+  if (!admin || admin.role === "kitchen") {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

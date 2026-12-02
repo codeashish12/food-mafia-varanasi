@@ -10,7 +10,7 @@ export default async function HomePage() {
     categories,
     menuItems,
     reviews,
-    gallery,
+    mediaAssets,
     popularCombinations,
   } = await getPublicBootstrapData();
 
@@ -20,7 +20,7 @@ export default async function HomePage() {
       categories={categories}
       menuItems={menuItems}
       reviews={reviews}
-      gallery={gallery}
+      mediaAssets={mediaAssets}
       popularCombinations={popularCombinations}
     />
   );

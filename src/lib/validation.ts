@@ -36,11 +36,18 @@ export const orderRequestSchema = z
         "cod",
         "pay_at_counter",
         "dev_test",
+        "razorpay_test",
         "razorpay_future",
       ])
       .default("whatsapp_request"),
     channel: z
-      .enum(["web_request", "whatsapp_handoff", "qr_table", "dev_test"])
+      .enum([
+        "web_request",
+        "whatsapp_handoff",
+        "qr_table",
+        "dev_test",
+        "razorpay_test",
+      ])
       .default("web_request"),
     tableNumber: z.string().trim().max(20).optional().default(""),
     tableToken: z.string().trim().max(60).optional().default(""),
@@ -261,6 +268,9 @@ export const settingsUpdateSchema = z.object({
   hoursNote: z.string().trim().max(160),
   services: z.array(z.string().trim().min(1)).min(1),
   mapsPlusCode: z.string().trim().min(2).max(60),
+  googlePlaceId: z.string().trim().max(120).default(""),
+  heroImageUrl: z.string().trim().max(300).default("/images/hero-burger.jpg"),
+  exteriorImageUrl: z.string().trim().max(300).default("/images/restaurant-interior.jpg"),
   instagramUrl: z.string().trim().max(300),
   instagramVerified: z.boolean(),
   facebookUrl: z.string().trim().max(300).default(""),

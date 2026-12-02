@@ -1,0 +1,319 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import {
+  getCateringEnquiryByCode,
+  getOrderByCode,
+  recordPaymentTransaction,
+  updateCateringEnquiry,
+  updateOrderAdmin,
+} from "@/lib/data-store";
+import { grantBrowserOrderAccessCookie } from "@/lib/auth";
+import {
+  getRazorpayTestClient,
+  verifyRazorpayCheckoutSignature,
+} from "@/lib/payments/razorpay";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+
+const verifySchema = z.object({
+  purpose: z.enum(["food_order", "catering_advance"]),
+  referenceCode: z.string().trim().min(4),
+  razorpay_order_id: z.string().trim().optional(),
+  razorpay_payment_id: z.string().trim().min(5),
+  razorpay_signature: z.string().trim().min(10),
+});
+
+export async function POST(req: NextRequest) {
+  const ip = getClientIp(req.headers);
+  const limit = checkRateLimit(`rzp-verify:${ip}`, 20, 60_000);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: "Too many verification requests." },
+      { status: 429 }
+    );
+  }
+
+  let rzpClient;
+  try {
+    rzpClient = getRazorpayTestClient();
+  } catch (cfgErr) {
+    return NextResponse.json(
+      {
+        error:
+          cfgErr instanceof Error
+            ? cfgErr.message
+            : "Razorpay Test Mode unavailable.",
+      },
+      { status: 403 }
+    );
+  }
+
+  try {
+    const body = await req.json();
+    const parsed = verifySchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Invalid payment verification payload." },
+        { status: 400 }
+      );
+    }
+
+    const {
+      purpose,
+      referenceCode,
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature,
+    } = parsed.data;
+
+    if (purpose === "catering_advance") {
+      const enquiry = await getCateringEnquiryByCode(referenceCode);
+      if (!enquiry) {
+        return NextResponse.json(
+          { error: "Catering enquiry not found." },
+          { status: 404 }
+        );
+      }
+
+      if (
+        enquiry.advancePaymentStatus === "paid" &&
+        enquiry.advanceRazorpayPaymentId === razorpay_payment_id
+      ) {
+        return NextResponse.json({
+          verified: true,
+          alreadyVerified: true,
+          enquiry,
+        });
+      }
+
+      const storedOrderId = enquiry.advanceRazorpayOrderId;
+      if (!storedOrderId) {
+        return NextResponse.json(
+          { error: "No stored Razorpay order found for this enquiry." },
+          { status: 400 }
+        );
+      }
+      if (razorpay_order_id && razorpay_order_id !== storedOrderId) {
+        return NextResponse.json(
+          { error: "Razorpay order ID mismatch." },
+          { status: 400 }
+        );
+      }
+
+      const sigValid = verifyRazorpayCheckoutSignature({
+        storedRazorpayOrderId: storedOrderId,
+        razorpayPaymentId: razorpay_payment_id,
+        razorpaySignature: razorpay_signature,
+      });
+
+      if (!sigValid) {
+        await updateCateringEnquiry(enquiry.id, {
+          advancePaymentStatus: "failed",
+        });
+        await recordPaymentTransaction({
+          purpose: "catering_advance",
+          referenceCode: enquiry.enquiryCode,
+          razorpayOrderId: storedOrderId,
+          razorpayPaymentId: razorpay_payment_id,
+          eventType: "payment.verify_failed",
+          amountPaise: Math.round(enquiry.advanceRequiredInr * 100),
+          currency: "INR",
+          status: "failed",
+          paymentMode: "test",
+          signatureVerified: false,
+          failureReason: "HMAC-SHA256 signature verification failed",
+        });
+        return NextResponse.json(
+          { error: "Payment signature verification failed." },
+          { status: 400 }
+        );
+      }
+
+      const payment = await rzpClient.client.payments.fetch(razorpay_payment_id);
+      const expectedPaise = Math.round(enquiry.advanceRequiredInr * 100);
+      if (
+        payment.order_id !== storedOrderId ||
+        payment.currency !== "INR" ||
+        Number(payment.amount) !== expectedPaise ||
+        payment.status !== "captured"
+      ) {
+        const mappedStatus =
+          payment.status === "failed" ? "failed" : "pending";
+        await updateCateringEnquiry(enquiry.id, {
+          advancePaymentStatus: mappedStatus,
+          advanceRazorpayPaymentId: razorpay_payment_id,
+        });
+        return NextResponse.json(
+          {
+            error: `Payment not captured cleanly (status: ${payment.status}, amount: ${payment.amount}, currency: ${payment.currency}).`,
+          },
+          { status: 400 }
+        );
+      }
+
+      const updatedEnquiry = await updateCateringEnquiry(enquiry.id, {
+        advancePaymentStatus: "paid",
+        advancePaidInr: enquiry.advanceRequiredInr,
+        advanceRazorpayPaymentId: razorpay_payment_id,
+        advancePaymentMode: "test",
+        isTestCateringPayment: true,
+        status:
+          enquiry.status === "quotation_sent"
+            ? "customer_approved"
+            : enquiry.status,
+      });
+
+      await recordPaymentTransaction({
+        purpose: "catering_advance",
+        referenceCode: enquiry.enquiryCode,
+        razorpayOrderId: storedOrderId,
+        razorpayPaymentId: razorpay_payment_id,
+        eventType: "payment.captured",
+        amountPaise: expectedPaise,
+        currency: "INR",
+        status: "captured",
+        paymentMode: "test",
+        signatureVerified: true,
+      });
+
+      return NextResponse.json({
+        verified: true,
+        enquiry: updatedEnquiry,
+      });
+    }
+
+    // Food Order verification
+    const order = await getOrderByCode(referenceCode);
+    if (!order) {
+      return NextResponse.json({ error: "Order not found." }, { status: 404 });
+    }
+
+    if (
+      order.paymentStatus === "paid" &&
+      order.razorpayPaymentId === razorpay_payment_id
+    ) {
+      await grantBrowserOrderAccessCookie(order.orderCode);
+      return NextResponse.json({
+        verified: true,
+        alreadyVerified: true,
+        order,
+      });
+    }
+
+    const storedOrderId = order.razorpayOrderId;
+    if (!storedOrderId) {
+      return NextResponse.json(
+        { error: "No stored Razorpay order ID found for this order." },
+        { status: 400 }
+      );
+    }
+
+    if (razorpay_order_id && razorpay_order_id !== storedOrderId) {
+      return NextResponse.json(
+        { error: "Razorpay order ID mismatch against stored order." },
+        { status: 400 }
+      );
+    }
+
+    const sigValid = verifyRazorpayCheckoutSignature({
+      storedRazorpayOrderId: storedOrderId,
+      razorpayPaymentId: razorpay_payment_id,
+      razorpaySignature: razorpay_signature,
+    });
+
+    const expectedPaise = Math.round(order.totalInr * 100);
+
+    if (!sigValid) {
+      await updateOrderAdmin(order.id, {
+        paymentStatus: "failed",
+        paymentFailureReason: "HMAC-SHA256 signature verification failed.",
+      });
+      await recordPaymentTransaction({
+        purpose: "food_order",
+        referenceCode: order.orderCode,
+        razorpayOrderId: storedOrderId,
+        razorpayPaymentId: razorpay_payment_id,
+        eventType: "payment.verify_failed",
+        amountPaise: expectedPaise,
+        currency: "INR",
+        status: "failed",
+        paymentMode: "test",
+        signatureVerified: false,
+        failureReason: "HMAC-SHA256 signature verification failed",
+      });
+      return NextResponse.json(
+        { error: "Invalid payment signature. Order not confirmed." },
+        { status: 400 }
+      );
+    }
+
+    const payment = await rzpClient.client.payments.fetch(razorpay_payment_id);
+    if (
+      payment.order_id !== storedOrderId ||
+      payment.currency !== "INR" ||
+      Number(payment.amount) !== expectedPaise ||
+      payment.status !== "captured"
+    ) {
+      const nextPayStatus = payment.status === "failed" ? "failed" : "pending";
+      const reason = `Razorpay payment check failed (status=${payment.status}, amount=${payment.amount}, currency=${payment.currency})`;
+      await updateOrderAdmin(order.id, {
+        paymentStatus: nextPayStatus,
+        razorpayPaymentId: razorpay_payment_id,
+        paymentFailureReason: reason,
+      });
+      await recordPaymentTransaction({
+        purpose: "food_order",
+        referenceCode: order.orderCode,
+        razorpayOrderId: storedOrderId,
+        razorpayPaymentId: razorpay_payment_id,
+        eventType: `payment.${payment.status}`,
+        amountPaise: Number(payment.amount ?? expectedPaise),
+        currency: String(payment.currency ?? "INR"),
+        status: payment.status === "failed" ? "failed" : "pending",
+        paymentMode: "test",
+        signatureVerified: true,
+        failureReason: reason,
+      });
+      return NextResponse.json({ error: reason }, { status: 400 });
+    }
+
+    const updatedOrder = await updateOrderAdmin(order.id, {
+      paymentStatus: "paid",
+      paymentReference: razorpay_payment_id,
+      razorpayPaymentId: razorpay_payment_id,
+      razorpaySignatureVerified: true,
+      paymentFailureReason: "",
+      note: "Verified Razorpay Test Payment Captured",
+    });
+
+    await recordPaymentTransaction({
+      purpose: "food_order",
+      referenceCode: order.orderCode,
+      razorpayOrderId: storedOrderId,
+      razorpayPaymentId: razorpay_payment_id,
+      eventType: "payment.captured",
+      amountPaise: expectedPaise,
+      currency: "INR",
+      status: "captured",
+      paymentMode: "test",
+      signatureVerified: true,
+    });
+
+    await grantBrowserOrderAccessCookie(order.orderCode);
+
+    return NextResponse.json({
+      verified: true,
+      order: updatedOrder,
+    });
+  } catch (err) {
+    console.error("POST /api/payments/razorpay/verify failed:", err);
+    return NextResponse.json(
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Payment verification error.",
+      },
+      { status: 500 }
+    );
+  }
+}

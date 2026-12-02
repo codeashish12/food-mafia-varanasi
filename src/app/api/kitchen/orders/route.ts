@@ -46,6 +46,15 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
+    const orders = await getKitchenOrders();
+    const target = orders.find((o) => o.id === parsed.data.id);
+    if (!target) {
+      return NextResponse.json(
+        { error: "Active kitchen order not found." },
+        { status: 404 }
+      );
+    }
+
     const updated = await updateOrderAdmin(parsed.data.id, {
       status: parsed.data.status,
       note: `Updated in Kitchen Display (${staff.role})`,

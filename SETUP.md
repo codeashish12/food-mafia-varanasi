@@ -23,9 +23,10 @@ When Supabase environment variables are left blank, the application uses a local
 ## 2. Production Supabase Setup (PostgreSQL, Auth & Storage)
 
 1. Create a project on [Supabase](https://supabase.com).
-2. Run both SQL migrations in order inside the **SQL Editor**:
+2. Run all three SQL migrations in order inside the **SQL Editor**:
    - [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql)
    - [`supabase/migrations/002_full_platform_upgrade.sql`](supabase/migrations/002_full_platform_upgrade.sql)
+   - [`supabase/migrations/003_media_assets_and_places.sql`](supabase/migrations/003_media_assets_and_places.sql)
 3. Create your admin/kitchen user(s) in **Authentication → Users**, then insert their UUID into `public.admin_profiles` with role `'owner'`, `'manager'`, or `'kitchen'`:
    ```sql
    insert into public.admin_profiles (id, email, full_name, role)

@@ -1,4 +1,8 @@
 import { PaymentMethod, PaymentStatus } from "@/types/restaurant";
+import {
+  getRazorpayTestConfig,
+  verifyRazorpayCheckoutSignature,
+} from "@/lib/payments/razorpay";
 
 export interface PaymentIntentInput {
   orderCode: string;
@@ -10,7 +14,7 @@ export interface PaymentIntentInput {
 
 export interface PaymentIntentResult {
   ready: boolean;
-  provider: "razorpay_stub" | "offline";
+  provider: "razorpay_test" | "razorpay_stub" | "offline";
   orderCode: string;
   message: string;
 }
@@ -31,28 +35,42 @@ export interface PaymentProviderInterface {
 }
 
 /**
- * Future Razorpay Adapter Stub
- * Online payment collection is intentionally disabled at this stage.
- * Never returns fake payment success responses.
+ * Razorpay Test-Mode Payment Provider Adapter
+ * Live payments remain blocked unless PAYMENT_MODE=test + rzp_test_ keys are configured.
  */
 export const razorpayFutureProvider: PaymentProviderInterface = {
-  id: "razorpay_future",
+  id: "razorpay_test",
   isConfigured() {
-    return false;
+    return getRazorpayTestConfig().configured;
   },
   async createPaymentIntent(input) {
+    const cfg = getRazorpayTestConfig();
+    if (!cfg.configured) {
+      return {
+        ready: false,
+        provider: "razorpay_stub",
+        orderCode: input.orderCode,
+        message:
+          cfg.blockedReason ??
+          "Razorpay Test Mode keys are not configured yet.",
+      };
+    }
     return {
-      ready: false,
-      provider: "razorpay_stub",
+      ready: true,
+      provider: "razorpay_test",
       orderCode: input.orderCode,
-      message:
-        "Online payment (Razorpay) is currently disabled until merchant activation. Please use Cash on Delivery (if enabled) or confirm payment offline with Food Mafia.",
+      message: "Razorpay Test Mode ready.",
     };
   },
-  async verifyWebhookOrSignature() {
+  async verifyWebhookOrSignature(input) {
+    const verified = verifyRazorpayCheckoutSignature({
+      storedRazorpayOrderId: input.providerOrderId,
+      razorpayPaymentId: input.providerPaymentId,
+      razorpaySignature: input.signature,
+    });
     return {
-      verified: false,
-      paymentStatus: "unpaid",
+      verified,
+      paymentStatus: verified ? "paid" : "failed",
     };
   },
 };
@@ -61,6 +79,9 @@ export function resolveInitialPaymentState(params: {
   method: PaymentMethod;
   codEnabled: boolean;
 }): { paymentMethod: PaymentMethod; paymentStatus: PaymentStatus } {
+  if (params.method === "razorpay_test") {
+    return { paymentMethod: "razorpay_test", paymentStatus: "pending" };
+  }
   if (params.method === "cod" && params.codEnabled) {
     return { paymentMethod: "cod", paymentStatus: "cod_pending" };
   }

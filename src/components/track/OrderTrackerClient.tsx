@@ -29,30 +29,34 @@ const STAGES: { status: OrderStatus; label: string; icon: React.ElementType }[] 
 export function OrderTrackerClient({
   initialOrder,
   initialCode = "",
+  initialPiiRestricted = false,
 }: {
   initialOrder: OrderRecord | null;
   initialCode?: string;
+  initialPiiRestricted?: boolean;
 }) {
   const [query, setQuery] = useState(initialCode);
   const [phoneQuery, setPhoneQuery] = useState("");
   const [order, setOrder] = useState<OrderRecord | null>(initialOrder);
+  const [piiRestricted, setPiiRestricted] = useState(initialPiiRestricted);
   const [historyOrders, setHistoryOrders] = useState<OrderRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  const fetchByCode = useCallback(async (code: string) => {
+  const fetchByCode = useCallback(async (code: string, phone?: string) => {
     if (!code.trim()) return;
     setLoading(true);
     setErrorMsg("");
     try {
-      const res = await fetch(
-        `/api/orders/track?code=${encodeURIComponent(code.trim())}`
-      );
+      const qs = new URLSearchParams({ code: code.trim() });
+      if (phone?.trim()) qs.set("phone", phone.trim());
+      const res = await fetch(`/api/orders/track?${qs.toString()}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Order not found");
       setOrder(data.order);
+      setPiiRestricted(Boolean(data.piiRestricted));
     } catch (err) {
-      setOrder(null);
+      if (!phone?.trim()) setOrder(null);
       setErrorMsg(err instanceof Error ? err.message : "Order not found");
     } finally {
       setLoading(false);
@@ -62,6 +66,10 @@ export function OrderTrackerClient({
   const fetchByPhone = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!phoneQuery.trim()) return;
+    if (query.trim()) {
+      await fetchByCode(query, phoneQuery);
+      return;
+    }
     setLoading(true);
     setErrorMsg("");
     try {
@@ -69,12 +77,20 @@ export function OrderTrackerClient({
         `/api/orders/track?phone=${encodeURIComponent(phoneQuery.trim())}`
       );
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Unable to look up order history.");
+      }
       setHistoryOrders(data.orders ?? []);
       if ((data.orders ?? []).length === 0) {
         setErrorMsg("No orders found for that phone number.");
       }
-    } catch {
-      setErrorMsg("Unable to look up order history.");
+    } catch (err) {
+      setHistoryOrders([]);
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "Unable to look up order history."
+      );
     } finally {
       setLoading(false);
     }
@@ -86,15 +102,20 @@ export function OrderTrackerClient({
       return;
     }
     const interval = setInterval(() => {
-      fetch(`/api/orders/track?code=${encodeURIComponent(order.orderCode)}`)
+      const qs = new URLSearchParams({ code: order.orderCode });
+      if (phoneQuery.trim()) qs.set("phone", phoneQuery.trim());
+      fetch(`/api/orders/track?${qs.toString()}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
-          if (data?.order) setOrder(data.order);
+          if (data?.order) {
+            setOrder(data.order);
+            setPiiRestricted(Boolean(data.piiRestricted));
+          }
         })
         .catch(() => {});
     }, 12_000);
     return () => clearInterval(interval);
-  }, [order]);
+  }, [order, phoneQuery]);
 
   const activeStageIndex = order
     ? STAGES.findIndex((s) => s.status === order.status)
@@ -228,7 +249,9 @@ export function OrderTrackerClient({
                 </span>
                 {order.isTestOrder && (
                   <span className="bg-flame/20 px-2.5 py-0.5 text-[10px] font-bold text-flame uppercase">
-                    Dev Test Order
+                    {order.paymentMethod === "razorpay_test"
+                      ? "Razorpay Test Mode"
+                      : "Dev Test Order"}
                   </span>
                 )}
               </div>
@@ -238,24 +261,50 @@ export function OrderTrackerClient({
                   ? ` • Est. Delivery: ~${order.estimatedDeliveryMinutes} mins`
                   : ""}
               </p>
+              {order.razorpayPaymentId && (
+                <p className="mt-1 font-mono text-[11px] text-emerald-300">
+                  Test Payment ID: {order.razorpayPaymentId}
+                </p>
+              )}
+              {order.paymentFailureReason &&
+                order.paymentStatus !== "paid" && (
+                  <p className="mt-1 text-xs text-flame">
+                    Payment Note: {order.paymentFailureReason}
+                  </p>
+                )}
             </div>
 
             <div className="flex flex-wrap gap-2.5">
               <button
                 type="button"
-                onClick={() => fetchByCode(order.orderCode)}
+                onClick={() => fetchByCode(order.orderCode, phoneQuery)}
                 className="inline-flex items-center gap-1.5 border border-white/20 bg-obsidian px-3.5 py-2 text-xs font-bold uppercase hover:border-flame"
               >
                 <RefreshCw className="h-3.5 w-3.5" /> Refresh
               </button>
               <Link
-                href={`/invoice/${order.orderCode}`}
+                href={
+                  phoneQuery.trim()
+                    ? `/invoice/${order.orderCode}?phone=${encodeURIComponent(
+                        phoneQuery.trim()
+                      )}`
+                    : `/invoice/${order.orderCode}`
+                }
                 className="inline-flex items-center gap-1.5 bg-mafia-red px-4 py-2 text-xs font-bold uppercase hover:bg-flame"
               >
                 <FileText className="h-3.5 w-3.5" /> Invoice / Print
               </Link>
             </div>
           </div>
+
+          {piiRestricted && (
+            <div className="border border-gold/30 bg-obsidian p-4 text-xs text-cream/80">
+              Customer contact details, delivery address, and OTP are hidden for
+              privacy. Enter your <strong>Order ID + 10-digit Mobile</strong>{" "}
+              above and click <strong>Verify / History</strong> to unlock full
+              details &amp; PDF invoice.
+            </div>
+          )}
 
           {/* 6-Stage Animated Timeline */}
           {order.status === "cancelled" ? (

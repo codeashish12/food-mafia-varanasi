@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import {
   BarChart3,
   CalendarCheck,
+  Camera,
   Check,
   ChefHat,
   Crown,
@@ -29,6 +30,9 @@ import {
 } from "lucide-react";
 import {
   CateringStatus,
+  MediaApprovalStatus,
+  MediaAssetCategory,
+  MediaPermissionStatus,
   MenuItem,
   MoodTag,
   OrderStatus,
@@ -48,6 +52,7 @@ type AdminTab =
   | "overview"
   | "orders"
   | "menu"
+  | "media"
   | "delivery"
   | "catering"
   | "tables_coupons"
@@ -89,6 +94,7 @@ export function AdminDashboardClient({
   // Order search/filter
   const [orderSearch, setOrderSearch] = useState("");
   const [orderStatusFilter, setOrderStatusFilter] = useState<"all" | OrderStatus>("all");
+  const [orderScopeFilter, setOrderScopeFilter] = useState<"all" | "live_ops" | "test_only">("all");
 
   // Menu editing modal
   const [editingItem, setEditingItem] = useState<Partial<MenuItem> | null>(null);
@@ -129,6 +135,32 @@ export function AdminDashboardClient({
   // Catering quotation draft
   const [quoteDrafts, setQuoteDrafts] = useState<
     Record<string, { label: string; quantity: number; unitPriceInr: number }>
+  >({});
+
+  // Media Asset & Swiggy Import Review State
+  const [mediaForm, setMediaForm] = useState<{
+    title: string;
+    imageUrl: string;
+    altText: string;
+    originalSourceUrl: string;
+    restaurantOutlet: string;
+    imageCategory: MediaAssetCategory;
+    permissionStatus: MediaPermissionStatus;
+    approvalStatus: MediaApprovalStatus;
+    sortOrder: number;
+  }>({
+    title: "",
+    imageUrl: "",
+    altText: "",
+    originalSourceUrl: "owner-upload",
+    restaurantOutlet: "Food Mafia — Sigra, Varanasi (rest1046425)",
+    imageCategory: "Our Food",
+    permissionStatus: "authorized_owner",
+    approvalStatus: "approved",
+    sortOrder: 1,
+  });
+  const [importDrafts, setImportDrafts] = useState<
+    Record<string, { name: string; priceInr: string; description: string }>
   >({});
 
   const refreshDashboard = async () => {
@@ -458,6 +490,8 @@ export function AdminDashboardClient({
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
     return snapshot.orders.filter((o) => {
+      if (orderScopeFilter === "live_ops" && o.isTestOrder) return false;
+      if (orderScopeFilter === "test_only" && !o.isTestOrder) return false;
       if (orderStatusFilter !== "all" && o.status !== orderStatusFilter) {
         return false;
       }
@@ -471,7 +505,7 @@ export function AdminDashboardClient({
       }
       return true;
     });
-  }, [snapshot.orders, orderSearch, orderStatusFilter]);
+  }, [snapshot.orders, orderSearch, orderStatusFilter, orderScopeFilter]);
 
   const originUrl =
     typeof window !== "undefined"
@@ -492,6 +526,14 @@ export function AdminDashboardClient({
       badge: analytics.pendingCount,
     },
     { id: "menu", label: "Menu", icon: UtensilsCrossed },
+    {
+      id: "media",
+      label: "Media & Photos",
+      icon: Camera,
+      badge: snapshot.mediaAssets.filter(
+        (m) => m.approvalStatus === "pending_approval"
+      ).length,
+    },
     { id: "delivery", label: "Delivery & Riders", icon: Truck },
     {
       id: "catering",
@@ -705,6 +747,17 @@ export function AdminDashboardClient({
                   className="border border-white/15 bg-obsidian px-3.5 py-2 text-xs text-cream focus:border-flame focus:outline-none"
                 />
                 <select
+                  value={orderScopeFilter}
+                  onChange={(e) =>
+                    setOrderScopeFilter(e.target.value as typeof orderScopeFilter)
+                  }
+                  className="border border-white/15 bg-obsidian px-3 py-2 text-xs text-cream"
+                >
+                  <option value="all">All Orders</option>
+                  <option value="live_ops">Live Operations Only</option>
+                  <option value="test_only">Test Mode Only</option>
+                </select>
+                <select
                   value={orderStatusFilter}
                   onChange={(e) =>
                     setOrderStatusFilter(e.target.value as typeof orderStatusFilter)
@@ -763,10 +816,27 @@ export function AdminDashboardClient({
                         <span className="border border-gold/30 px-2 py-0.5 text-[10px] font-bold text-gold uppercase">
                           {order.paymentStatus.replace("_", " ")}
                         </span>
+                        {(order.isTestOrder || order.paymentMode === "test") && (
+                          <span className="border border-flame/40 bg-flame/15 px-2 py-0.5 text-[10px] font-extrabold text-flame uppercase">
+                            TEST MODE
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 text-sm font-semibold">
                         {order.customerName} • {order.customerPhone}
                       </p>
+                      {(order.razorpayOrderId || order.razorpayPaymentId) && (
+                        <p className="mt-0.5 font-mono text-[11px] text-emerald-300/90">
+                          RZP Order: {order.razorpayOrderId ?? "—"} • Payment:{" "}
+                          {order.razorpayPaymentId ?? "—"}
+                        </p>
+                      )}
+                      {order.paymentFailureReason &&
+                        order.paymentStatus !== "paid" && (
+                          <p className="mt-0.5 text-[11px] text-mafia-red">
+                            Payment Note: {order.paymentFailureReason}
+                          </p>
+                        )}
                       {order.deliveryAddress && (
                         <p className="text-xs text-cream/70">
                           {order.deliveryAddress}
@@ -873,6 +943,74 @@ export function AdminDashboardClient({
                 </div>
               ))
             )}
+
+            {/* Payment Management & Razorpay Test Transaction Log */}
+            <div className="border border-white/10 bg-charcoal p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                <h3 className="font-display text-xl font-bold uppercase text-gold">
+                  Payment Management &amp; Razorpay Test Audit Log (
+                  {(snapshot.paymentTransactions ?? []).length})
+                </h3>
+                <span className="border border-gold/40 bg-gold/10 px-2.5 py-0.5 text-[10px] font-bold text-gold uppercase">
+                  TEST MODE ONLY
+                </span>
+              </div>
+              {(snapshot.paymentTransactions ?? []).length === 0 ? (
+                <p className="mt-4 text-xs text-cream/55">
+                  No Razorpay test checkout events recorded yet.
+                </p>
+              ) : (
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-white/10 text-cream/50 uppercase">
+                        <th className="py-2 pr-3">Ref</th>
+                        <th className="py-2 pr-3">Purpose</th>
+                        <th className="py-2 pr-3">Event</th>
+                        <th className="py-2 pr-3">RZP Order / Payment ID</th>
+                        <th className="py-2 pr-3">Amount</th>
+                        <th className="py-2">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/10">
+                      {(snapshot.paymentTransactions ?? []).slice(0, 25).map((tx) => (
+                        <tr key={tx.id}>
+                          <td className="py-2 pr-3 font-mono font-bold text-gold">
+                            {tx.referenceCode}
+                          </td>
+                          <td className="py-2 pr-3 uppercase">{tx.purpose}</td>
+                          <td className="py-2 pr-3 font-mono">{tx.eventType}</td>
+                          <td className="py-2 pr-3 font-mono text-[11px] text-cream/75">
+                            {tx.razorpayOrderId}
+                            {tx.razorpayPaymentId
+                              ? ` / ${tx.razorpayPaymentId}`
+                              : ""}
+                          </td>
+                          <td className="py-2 pr-3">
+                            {formatInr(tx.amountPaise / 100)}
+                          </td>
+                          <td className="py-2 uppercase">
+                            <span
+                              className={`px-2 py-0.5 text-[10px] font-bold ${
+                                tx.status === "captured"
+                                  ? "bg-emerald-950 text-emerald-300"
+                                  : tx.status === "failed" ||
+                                    tx.status === "cancelled"
+                                  ? "bg-mafia-red/25 text-flame"
+                                  : "bg-gold/15 text-gold"
+                              }`}
+                            >
+                              {tx.status}
+                              {tx.signatureVerified ? " ✓" : ""}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1062,6 +1200,454 @@ export function AdminDashboardClient({
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Swiggy Listing Import Review Queue */}
+            {snapshot.menuImportQueue.filter(
+              (q) => q.status === "awaiting_owner_approval"
+            ).length > 0 && (
+              <div className="space-y-3 border border-gold/35 bg-charcoal p-5">
+                <div>
+                  <h3 className="font-display text-2xl font-bold text-gold uppercase">
+                    Swiggy Sigra Menu Review Queue
+                  </h3>
+                  <p className="text-xs text-cream/70">
+                    Categories referenced from Swiggy (rest1046425). Enter the
+                    confirmed dish name and ₹ price before publishing to the live
+                    menu. Existing prices are never overwritten automatically.
+                  </p>
+                </div>
+                <div className="grid gap-3 md:grid-cols-2">
+                  {snapshot.menuImportQueue
+                    .filter((q) => q.status === "awaiting_owner_approval")
+                    .map((cand) => {
+                      const d = importDrafts[cand.id] ?? {
+                        name: "",
+                        priceInr: "",
+                        description: cand.suggestedDescription,
+                      };
+                      return (
+                        <div
+                          key={cand.id}
+                          className="space-y-2 border border-white/10 bg-obsidian p-4 text-xs"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-flame uppercase">
+                              Category: {cand.categoryName}
+                            </span>
+                            <a
+                              href={cand.sourceListingUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[10px] text-gold underline"
+                            >
+                              Swiggy Ref
+                            </a>
+                          </div>
+                          <input
+                            type="text"
+                            placeholder={`Confirmed ${cand.categoryName} dish name...`}
+                            value={d.name}
+                            onChange={(e) =>
+                              setImportDrafts((p) => ({
+                                ...p,
+                                [cand.id]: { ...d, name: e.target.value },
+                              }))
+                            }
+                            className="w-full border border-white/15 bg-charcoal px-2.5 py-2"
+                          />
+                          <div className="flex gap-2">
+                            <input
+                              type="number"
+                              min={1}
+                              placeholder="Confirmed Price ₹"
+                              value={d.priceInr}
+                              onChange={(e) =>
+                                setImportDrafts((p) => ({
+                                  ...p,
+                                  [cand.id]: { ...d, priceInr: e.target.value },
+                                }))
+                              }
+                              className="w-36 border border-white/15 bg-charcoal px-2.5 py-2"
+                            />
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const res = await fetch("/api/admin/media", {
+                                  method: "POST",
+                                  headers: {
+                                    "Content-Type": "application/json",
+                                  },
+                                  body: JSON.stringify({
+                                    kind: "swiggy_import",
+                                    id: cand.id,
+                                    action: "approve",
+                                    name: d.name,
+                                    categoryName: cand.categoryName,
+                                    categorySlug: cand.categorySlug,
+                                    description: d.description,
+                                    priceInr: Number(d.priceInr),
+                                    isVeg: cand.isVeg,
+                                  }),
+                                });
+                                const out = await res.json();
+                                if (!res.ok) {
+                                  pushToast({
+                                    type: "error",
+                                    title: "Approval Required",
+                                    description: out.error,
+                                  });
+                                  return;
+                                }
+                                pushToast({
+                                  type: "success",
+                                  title: `Published ${d.name}`,
+                                });
+                                await refreshDashboard();
+                              }}
+                              className="bg-emerald-600 px-3 py-2 font-bold text-white uppercase hover:bg-emerald-500"
+                            >
+                              Approve &amp; Publish
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await fetch("/api/admin/media", {
+                                  method: "POST",
+                                  headers: {
+                                    "Content-Type": "application/json",
+                                  },
+                                  body: JSON.stringify({
+                                    kind: "swiggy_import",
+                                    id: cand.id,
+                                    action: "dismiss",
+                                  }),
+                                });
+                                await refreshDashboard();
+                              }}
+                              className="border border-white/15 px-3 py-2 font-bold uppercase"
+                            >
+                              Dismiss
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* MEDIA & PHOTO ASSET MANAGEMENT */}
+        {tab === "media" && (
+          <div className="space-y-6">
+            <div className="grid gap-4 border border-white/10 bg-charcoal p-6 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-gold uppercase">
+                  Hero Photograph URL (Real Outlet Photo)
+                </label>
+                <input
+                  type="text"
+                  value={settingsForm.heroImageUrl}
+                  onChange={(e) =>
+                    setSettingsForm({
+                      ...settingsForm,
+                      heroImageUrl: e.target.value,
+                    })
+                  }
+                  className="w-full border border-white/15 bg-obsidian px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-gold uppercase">
+                  Exterior / Entrance Photograph URL
+                </label>
+                <input
+                  type="text"
+                  value={settingsForm.exteriorImageUrl}
+                  onChange={(e) =>
+                    setSettingsForm({
+                      ...settingsForm,
+                      exteriorImageUrl: e.target.value,
+                    })
+                  }
+                  className="w-full border border-white/15 bg-obsidian px-3 py-2 text-xs"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <button
+                  type="button"
+                  onClick={handleSaveSettings}
+                  className="bg-mafia-red px-5 py-2.5 text-xs font-bold uppercase hover:bg-flame"
+                >
+                  Save Hero &amp; Exterior Images
+                </button>
+              </div>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const res = await fetch("/api/admin/media", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(mediaForm),
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                  pushToast({
+                    type: "error",
+                    title: "Media Error",
+                    description: data.error,
+                  });
+                  return;
+                }
+                setMediaForm({
+                  ...mediaForm,
+                  title: "",
+                  imageUrl: "",
+                  altText: "",
+                });
+                pushToast({
+                  type: "success",
+                  title: "Media Asset Added to Registry",
+                });
+                await refreshDashboard();
+              }}
+              className="space-y-4 border border-white/10 bg-charcoal p-6 text-xs"
+            >
+              <h2 className="font-display text-2xl font-bold uppercase">
+                Upload &amp; Register Restaurant Photography
+              </h2>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <input
+                  type="text"
+                  required
+                  placeholder="Photo Title (e.g. Sigra Entrance)"
+                  value={mediaForm.title}
+                  onChange={(e) =>
+                    setMediaForm({ ...mediaForm, title: e.target.value })
+                  }
+                  className="border border-white/15 bg-obsidian px-3 py-2"
+                />
+                <select
+                  value={mediaForm.imageCategory}
+                  onChange={(e) =>
+                    setMediaForm({
+                      ...mediaForm,
+                      imageCategory: e.target.value as MediaAssetCategory,
+                    })
+                  }
+                  className="border border-white/15 bg-obsidian px-3 py-2"
+                >
+                  {(
+                    [
+                      "Hero",
+                      "Our Food",
+                      "Our Space",
+                      "Dining Experience",
+                      "Behind the Scenes",
+                      "Catering Events",
+                      "Exterior",
+                    ] as const
+                  ).map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  placeholder="Sort Order"
+                  value={mediaForm.sortOrder}
+                  onChange={(e) =>
+                    setMediaForm({
+                      ...mediaForm,
+                      sortOrder: Number(e.target.value),
+                    })
+                  }
+                  className="border border-white/15 bg-obsidian px-3 py-2"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  required
+                  placeholder="Image URL or upload original photo..."
+                  value={mediaForm.imageUrl}
+                  onChange={(e) =>
+                    setMediaForm({ ...mediaForm, imageUrl: e.target.value })
+                  }
+                  className="flex-1 border border-white/15 bg-obsidian px-3 py-2"
+                />
+                <label className="inline-flex cursor-pointer items-center gap-1.5 border border-gold/40 bg-obsidian px-4 py-2 font-bold text-gold uppercase">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Upload Original</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/avif"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      const fd = new FormData();
+                      fd.append("file", f);
+                      const up = await fetch("/api/admin/upload", {
+                        method: "POST",
+                        body: fd,
+                      });
+                      const out = await up.json();
+                      if (up.ok) {
+                        setMediaForm((prev) => ({
+                          ...prev,
+                          imageUrl: out.imageUrl,
+                        }));
+                        pushToast({ type: "success", title: "Photo Uploaded" });
+                      } else {
+                        pushToast({
+                          type: "error",
+                          title: "Upload Failed",
+                          description: out.error,
+                        });
+                      }
+                    }}
+                  />
+                </label>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <input
+                  type="text"
+                  placeholder="Original Source URL"
+                  value={mediaForm.originalSourceUrl}
+                  onChange={(e) =>
+                    setMediaForm({
+                      ...mediaForm,
+                      originalSourceUrl: e.target.value,
+                    })
+                  }
+                  className="border border-white/15 bg-obsidian px-3 py-2"
+                />
+                <input
+                  type="text"
+                  placeholder="Accessible Alt Description"
+                  value={mediaForm.altText}
+                  onChange={(e) =>
+                    setMediaForm({ ...mediaForm, altText: e.target.value })
+                  }
+                  className="border border-white/15 bg-obsidian px-3 py-2"
+                />
+                <select
+                  value={mediaForm.permissionStatus}
+                  onChange={(e) =>
+                    setMediaForm({
+                      ...mediaForm,
+                      permissionStatus: e.target
+                        .value as MediaPermissionStatus,
+                    })
+                  }
+                  className="border border-white/15 bg-obsidian px-3 py-2"
+                >
+                  <option value="authorized_owner">
+                    Authorized Owner Asset
+                  </option>
+                  <option value="google_places_api">Google Places API</option>
+                  <option value="illustrative_pending_owner_upload">
+                    Illustrative (Pending Upload)
+                  </option>
+                </select>
+              </div>
+
+              <button
+                type="submit"
+                className="bg-mafia-red px-5 py-2.5 font-bold uppercase hover:bg-flame"
+              >
+                Add Media Asset
+              </button>
+            </form>
+
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {snapshot.mediaAssets.map((asset) => (
+                <div
+                  key={asset.id}
+                  className="flex flex-col justify-between border border-white/10 bg-charcoal p-4 text-xs"
+                >
+                  <div>
+                    <div className="relative aspect-[16/10] overflow-hidden border border-white/10 bg-obsidian">
+                      <Image
+                        src={asset.imageUrl}
+                        alt={asset.altText || asset.title}
+                        fill
+                        sizes="300px"
+                        className="object-cover"
+                      />
+                    </div>
+                    <p className="mt-3 font-display text-xl font-bold uppercase">
+                      {asset.title}
+                    </p>
+                    <p className="text-[11px] text-flame uppercase">
+                      {asset.imageCategory} • Order #{asset.sortOrder}
+                    </p>
+                    <p className="mt-1 text-[11px] text-cream/60 break-all">
+                      Source: {asset.originalSourceUrl}
+                    </p>
+                    <p className="text-[11px] text-cream/60">
+                      Outlet: {asset.restaurantOutlet}
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] font-bold uppercase">
+                      <span className="border border-white/15 px-1.5 py-0.5">
+                        {asset.permissionStatus.replace(/_/g, " ")}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 ${
+                          asset.approvalStatus === "approved"
+                            ? "bg-emerald-900/60 text-emerald-300"
+                            : "bg-gold/15 text-gold"
+                        }`}
+                      >
+                        {asset.approvalStatus.replace("_", " ")}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 flex flex-wrap gap-2 border-t border-white/10 pt-3">
+                    {asset.approvalStatus !== "approved" && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await fetch("/api/admin/media", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              ...asset,
+                              approvalStatus: "approved",
+                              permissionStatus: "authorized_owner",
+                            }),
+                          });
+                          await refreshDashboard();
+                        }}
+                        className="border border-emerald-500/40 bg-emerald-950/40 px-2.5 py-1 text-[10px] font-bold text-emerald-300 uppercase"
+                      >
+                        Approve Asset
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await fetch(`/api/admin/media?id=${asset.id}`, {
+                          method: "DELETE",
+                        });
+                        await refreshDashboard();
+                      }}
+                      className="border border-white/15 px-2.5 py-1 text-[10px] font-bold uppercase hover:text-mafia-red"
+                    >
+                      Delete
+                    </button>
                   </div>
                 </div>
               ))}
@@ -1292,6 +1878,13 @@ export function AdminDashboardClient({
                           {enq.quotationNumber ?? "No quotation yet"} •{" "}
                           {enq.advancePaymentStatus}
                         </p>
+                        <Link
+                          href={`/catering/quotation/${enq.enquiryCode}`}
+                          target="_blank"
+                          className="mt-2 inline-block border border-gold/40 bg-obsidian px-2.5 py-1 text-[10px] font-bold tracking-wider text-gold uppercase hover:bg-gold hover:text-obsidian"
+                        >
+                          Print / PDF Quotation →
+                        </Link>
                       </div>
                     </div>
 
@@ -1853,6 +2446,23 @@ export function AdminDashboardClient({
                     setSettingsForm({
                       ...settingsForm,
                       gaMeasurementId: e.target.value,
+                    })
+                  }
+                  className="w-full border border-white/15 bg-obsidian px-3 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-cream/75">
+                  Google Place ID (Optional, for Places API)
+                </label>
+                <input
+                  type="text"
+                  placeholder="ChIJ..."
+                  value={settingsForm.googlePlaceId}
+                  onChange={(e) =>
+                    setSettingsForm({
+                      ...settingsForm,
+                      googlePlaceId: e.target.value,
                     })
                   }
                   className="w-full border border-white/15 bg-obsidian px-3 py-2.5 text-sm"
