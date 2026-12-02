@@ -130,11 +130,6 @@ export function MoodSelectorSection({ menuItems }: { menuItems: MenuItem[] }) {
                               {formatInr(item.priceInr)}
                             </span>
                           </div>
-                          {item.isDemo && (
-                            <span className="mt-1 inline-block border border-gold/30 px-2 py-0.5 text-[10px] font-semibold text-gold uppercase">
-                              Sample Price
-                            </span>
-                          )}
                           <p className="mt-2.5 text-sm leading-relaxed text-cream/70">
                             {item.description}
                           </p>

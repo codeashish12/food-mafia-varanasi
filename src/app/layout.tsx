@@ -15,6 +15,7 @@ import { Footer } from "@/components/layout/Footer";
 import { BrandIntro } from "@/components/ui/BrandIntro";
 import { AnalyticsConsent } from "@/components/ui/AnalyticsConsent";
 import { getPublicBootstrapData } from "@/lib/data-store";
+import { isTestStageMode } from "@/lib/payments/razorpay";
 
 const barlowCondensed = Barlow_Condensed({
   subsets: ["latin"],
@@ -105,6 +106,8 @@ export default async function RootLayout({
   children: React.ReactNode;
 }>) {
   const { settings, menuItems } = await getPublicBootstrapData();
+  const testModeActive =
+    isTestStageMode() || menuItems.some((m) => m.isDemo || !m.isVerified);
 
   const structuredData = {
     "@context": "https://schema.org",
@@ -148,7 +151,7 @@ export default async function RootLayout({
         <ToastProvider>
           <CartProvider>
             <BrandIntro />
-            <Navbar settings={settings} />
+            <Navbar settings={settings} testModeActive={testModeActive} />
             {children}
             <Footer settings={settings} />
             <CartDrawer settings={settings} menuItems={menuItems} />

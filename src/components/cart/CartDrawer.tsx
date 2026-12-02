@@ -5,7 +5,6 @@ import Image from "next/image";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  AlertTriangle,
   Check,
   Copy,
   CreditCard,
@@ -208,7 +207,6 @@ export function CartDrawer({
   ]);
 
   const totalInr = taxableBase + taxInr + deliveryFeeInr;
-  const hasDemoItems = items.some((i) => i.isDemo);
   const belowMinDelivery =
     orderType === "delivery" &&
     settings.minOrderInr > 0 &&
@@ -731,16 +729,6 @@ export function CartDrawer({
                 </div>
               ) : (
                 <div className="space-y-6">
-                  {hasDemoItems && (
-                    <div className="flex items-start gap-2.5 border border-gold/30 bg-gold/10 p-3 text-xs text-gold">
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                      <span>
-                        Cart contains sample menu items pending final price
-                        confirmation from Food Mafia.
-                      </span>
-                    </div>
-                  )}
-
                   {/* Cart Items */}
                   <div className="divide-y divide-white/10 border-y border-white/10">
                     {items.map((item) => {

@@ -111,11 +111,6 @@ export function SignatureExperienceSection({
                   <span className="border border-white/20 bg-obsidian/80 px-2.5 py-1 text-[10px] font-bold tracking-[0.2em] text-gold uppercase backdrop-blur-sm">
                     0{idx + 1} • {dish.categorySlug}
                   </span>
-                  {dish.isDemo && (
-                    <span className="border border-gold/40 bg-obsidian/80 px-2 py-1 text-[10px] font-semibold text-gold uppercase backdrop-blur-sm">
-                      Sample Price
-                    </span>
-                  )}
                 </div>
 
                 {/* Floating Dish Name, Price & Animated Add to Cart */}

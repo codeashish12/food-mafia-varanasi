@@ -63,7 +63,7 @@ export async function POST(req: NextRequest) {
     }
 
     const isTestOrder =
-      parsed.data.paymentMethod === "dev_test" &&
+      parsed.data.paymentMethod === "dev_test" ||
       process.env.NODE_ENV !== "production";
 
     const pricing = await computeServerOrderPricing({
@@ -80,6 +80,9 @@ export async function POST(req: NextRequest) {
       method: parsed.data.paymentMethod,
       codEnabled: pricing.settings.codEnabled,
     });
+
+    const effectivePaymentStatus =
+      isTestOrder && paymentStatus === "unpaid" ? "test_unpaid" : paymentStatus;
 
     const customer = await upsertCustomerAccount({
       name: parsed.data.customerName,
@@ -112,9 +115,9 @@ export async function POST(req: NextRequest) {
       deliveryFeeInr: pricing.deliveryFeeInr,
       totalInr: pricing.totalInr,
       status: "placed",
-      paymentStatus,
+      paymentStatus: effectivePaymentStatus,
       paymentMethod,
-      paymentMode: "offline",
+      paymentMode: isTestOrder ? "test" : "offline",
       channel: isTestOrder
         ? "dev_test"
         : parsed.data.orderType === "dine_in"

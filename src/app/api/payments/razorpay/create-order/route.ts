@@ -12,7 +12,10 @@ import {
   getAuthenticatedAdmin,
   grantBrowserOrderAccessCookie,
 } from "@/lib/auth";
-import { getRazorpayTestClient } from "@/lib/payments/razorpay";
+import {
+  getRazorpayTestClient,
+  isTestStageMode,
+} from "@/lib/payments/razorpay";
 import { computeServerOrderPricing } from "@/lib/pricing";
 import { orderRequestSchema } from "@/lib/validation";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
@@ -199,7 +202,7 @@ export async function POST(req: NextRequest) {
       couponCode: parsed.data.couponCode,
       tableNumber: parsed.data.tableNumber,
       tableToken: parsed.data.tableToken,
-      allowDraftItems: false,
+      allowDraftItems: isTestStageMode(),
       items: parsed.data.items,
     });
 

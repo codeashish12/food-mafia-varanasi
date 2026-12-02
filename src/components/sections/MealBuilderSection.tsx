@@ -235,11 +235,6 @@ export function MealBuilderSection({ menuItems }: { menuItems: MenuItem[] }) {
                   <span className="inline-flex items-center gap-1.5 bg-obsidian/85 px-2.5 py-1 text-[10px] font-bold tracking-wider text-gold uppercase">
                     <ChefHat className="h-3 w-3" /> Made To Order
                   </span>
-                  {activeDish.isDemo && (
-                    <span className="bg-obsidian/85 px-2 py-1 text-[10px] font-semibold text-gold uppercase">
-                      Sample Price
-                    </span>
-                  )}
                 </div>
               </div>
 

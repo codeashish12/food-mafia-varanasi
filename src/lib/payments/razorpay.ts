@@ -8,6 +8,11 @@ export interface RazorpayConfigStatus {
   blockedReason?: string;
 }
 
+export function isTestStageMode(): boolean {
+  const mode = (process.env.PAYMENT_MODE ?? "test").trim().toLowerCase();
+  return process.env.NODE_ENV !== "production" || mode === "test";
+}
+
 export function getRazorpayTestConfig(): RazorpayConfigStatus {
   const mode = (process.env.PAYMENT_MODE ?? "test").trim().toLowerCase();
   if (mode !== "test") {

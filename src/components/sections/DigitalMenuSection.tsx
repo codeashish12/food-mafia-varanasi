@@ -6,7 +6,6 @@ import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  AlertCircle,
   Check,
   Info,
   Minus,
@@ -238,24 +237,6 @@ export function DigitalMenuSection({
           </div>
         </div>
 
-        {/* Demo Data Transparency Notice */}
-        {settings.showDemoMenu && menuItems.length > 0 && (
-          <div className="mt-8 flex items-start gap-3 border border-gold/30 bg-obsidian/90 p-4 text-xs leading-relaxed text-cream/85">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-gold" />
-            <div>
-              <strong className="text-gold uppercase tracking-wider">
-                Menu Verification Preview:
-              </strong>{" "}
-              Items marked{" "}
-              <span className="border border-gold/40 px-1.5 py-0.5 text-[10px] uppercase text-gold">
-                Pending Confirmation
-              </span>{" "}
-              show indicative pricing while management finalizes the live menu.
-              Direct live orders open as each dish is approved.
-            </div>
-          </div>
-        )}
-
         {/* Frequently Ordered Combinations (only from real order records) */}
         {popularCombinations.length > 0 && (
           <div className="mt-8 border border-white/10 bg-obsidian p-5">
@@ -427,41 +408,7 @@ export function DigitalMenuSection({
         </div>
 
         {/* Menu Grid */}
-        {menuItems.length === 0 ? (
-          <div className="mt-12 border border-gold/30 bg-obsidian p-8 text-center sm:p-12">
-            <p className="text-[11px] font-bold tracking-[0.22em] text-gold uppercase">
-              Confirmed Kitchen Categories • Sigra, Varanasi
-            </p>
-            <h3 className="mt-2 font-display text-3xl font-extrabold text-cream uppercase sm:text-4xl">
-              Live Online Menu Under Final Price Verification
-            </h3>
-            <p className="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-cream/70">
-              Unverified sample items are held offline in draft status so every
-              dish price you see is 100% owner-confirmed. Known Food Mafia Sigra
-              favourites include <strong>Kadhai Paneer</strong>,{" "}
-              <strong>Tawa Roti</strong>, <strong>Burgers</strong>, and{" "}
-              <strong>Noodles</strong> ({settings.priceRange}).
-            </p>
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-4">
-              {settings.swiggyVerified && settings.swiggyUrl && (
-                <a
-                  href={settings.swiggyUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="bg-mafia-red px-6 py-3 text-xs font-bold tracking-[0.16em] text-cream uppercase hover:bg-flame"
-                >
-                  Order on Swiggy Sigra →
-                </a>
-              )}
-              <a
-                href={`tel:${settings.phone.replace(/\s+/g, "")}`}
-                className="border border-gold/40 bg-charcoal px-6 py-3 text-xs font-bold tracking-[0.16em] text-gold uppercase hover:bg-gold hover:text-obsidian"
-              >
-                Call Kitchen Desk ({settings.phone})
-              </a>
-            </div>
-          </div>
-        ) : filteredItems.length === 0 ? (
+        {filteredItems.length === 0 ? (
           <div className="mt-12 border border-white/10 bg-obsidian p-12 text-center">
             <p className="font-display text-2xl font-bold tracking-wide text-cream uppercase">
               No Dishes Match Your Filter
@@ -575,11 +522,6 @@ export function DigitalMenuSection({
                           </div>
 
                           <div className="mt-1.5 flex flex-wrap gap-1.5">
-                            {item.isDemo && (
-                              <span className="border border-gold/35 bg-gold/10 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-gold uppercase">
-                                Sample · Pending Confirmation
-                              </span>
-                            )}
                             <span className="border border-white/10 px-2 py-0.5 text-[10px] text-cream/65 uppercase">
                               {item.spiceLevel}
                             </span>

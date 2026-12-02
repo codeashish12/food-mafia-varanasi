@@ -18,7 +18,13 @@ const NAV_LINKS = [
   { label: "Contact", href: "/#contact" },
 ];
 
-export function Navbar({ settings }: { settings: RestaurantSettings }) {
+export function Navbar({
+  settings,
+  testModeActive = false,
+}: {
+  settings: RestaurantSettings;
+  testModeActive?: boolean;
+}) {
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const { itemCount, openDrawer } = useCart();
@@ -57,6 +63,11 @@ export function Navbar({ settings }: { settings: RestaurantSettings }) {
             : "bg-gradient-to-b from-obsidian/85 via-obsidian/40 to-transparent border-b border-transparent"
         )}
       >
+        {testModeActive && (
+          <div className="border-b border-gold/30 bg-charcoal/95 px-4 py-1 text-center text-[11px] font-bold tracking-[0.18em] text-gold uppercase">
+            TEST MODE — Sample Menu &amp; Test Checkout Active • No Real Money Collected
+          </div>
+        )}
         {settings.promoBannerEnabled && settings.promoBannerText && (
           <div className="bg-mafia-red px-4 py-1.5 text-center text-xs font-medium tracking-wider text-cream uppercase">
             {settings.promoBannerText}

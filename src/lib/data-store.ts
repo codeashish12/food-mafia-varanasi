@@ -44,6 +44,7 @@ import {
   RestaurantEventType,
 } from "@/lib/integrations/automation";
 import { generateDeliveryOtp, generateShortCode } from "@/lib/utils";
+import { isTestStageMode } from "@/lib/payments/razorpay";
 
 const IS_SERVERLESS = Boolean(
   process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
@@ -550,9 +551,10 @@ export async function getPublicBootstrapData(): Promise<{
         itemsRes.data && itemsRes.data.length > 0
           ? itemsRes.data.map(mapMenuItemRow)
           : INITIAL_SEED_DATA.menuItems;
-      const menuItems = settings.showDemoMenu
-        ? rawItems
-        : rawItems.filter((item) => item.isVerified && !item.isDemo);
+      const menuItems =
+        settings.showDemoMenu || isTestStageMode()
+          ? rawItems
+          : rawItems.filter((item) => item.isVerified && !item.isDemo);
 
       const reviews: ReviewRecord[] = (reviewsRes.data ?? []).map((r) => ({
         id: String(r.id),
@@ -610,9 +612,10 @@ export async function getPublicBootstrapData(): Promise<{
   }
 
   const store = await ensureLocalStore();
-  const menuItems = store.settings.showDemoMenu
-    ? store.menuItems
-    : store.menuItems.filter((item) => item.isVerified && !item.isDemo);
+  const menuItems =
+    store.settings.showDemoMenu || isTestStageMode()
+      ? store.menuItems
+      : store.menuItems.filter((item) => item.isVerified && !item.isDemo);
 
   return {
     settings: store.settings,

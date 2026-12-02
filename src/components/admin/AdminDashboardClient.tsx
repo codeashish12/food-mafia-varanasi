@@ -1020,11 +1020,12 @@ export function AdminDashboardClient({
             <div className="flex flex-wrap items-center justify-between gap-4 border border-white/10 bg-charcoal p-5">
               <div>
                 <h2 className="font-display text-2xl font-bold uppercase">
-                  Menu, Customizations &amp; Mood Tags
+                  Menu, Price Approval &amp; Mood Tags
                 </h2>
                 <p className="text-xs text-cream/65">
-                  Confirm verified prices, configure mood tags, spice levels,
-                  and meal builder options.
+                  Owner price approval workflow: confirm exact ₹ prices and
+                  verify each item below so dishes graduate from Sample / Test
+                  Mode to live production ordering.
                 </p>
               </div>
               <div className="flex flex-wrap gap-3">
