@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
@@ -13,10 +13,12 @@ import {
   Crown,
   Download,
   ExternalLink,
+  Eye,
   FileText,
   LogOut,
   MessageSquare,
   Plus,
+  Printer,
   QrCode,
   Settings,
   ShoppingBag,
@@ -35,6 +37,7 @@ import {
   MediaPermissionStatus,
   MenuItem,
   MoodTag,
+  OrderRecord,
   OrderStatus,
   PaymentStatus,
   ReservationStatus,
@@ -45,8 +48,13 @@ import {
 } from "@/types/restaurant";
 import { AdminIdentity } from "@/lib/auth";
 import { formatInr, formatTime12h, ORDER_STAGE_LABELS } from "@/lib/utils";
+import {
+  getAllowedNextStatuses,
+  getStageLabelForOrder,
+} from "@/lib/order-workflow";
 import { qrMatrixToSvgDataUri } from "@/lib/qr-svg";
 import { useToast } from "@/components/providers/ToastProvider";
+import { InvoicePaper } from "@/components/invoice/InvoicePaper";
 
 type AdminTab =
   | "overview"
@@ -61,8 +69,12 @@ type AdminTab =
   | "reviews"
   | "settings";
 
-type AdminSnapshotPayload = Omit<StoreSnapshot, "localAdmin" | "riders"> & {
+type AdminSnapshotPayload = Omit<
+  StoreSnapshot,
+  "localAdmin" | "riders" | "whatsappOptOuts" | "whatsappSessions"
+> & {
   riders: RiderPublic[];
+  whatsappLogStorageAvailable: boolean;
 };
 
 const MOOD_LIST: MoodTag[] = [
@@ -90,11 +102,15 @@ export function AdminDashboardClient({
     initialSnapshot.settings
   );
   const [savingSettings, setSavingSettings] = useState(false);
+  const [retryingWhatsAppId, setRetryingWhatsAppId] = useState<string | null>(null);
+  const [whatsappAction, setWhatsAppAction] = useState<string | null>(null);
+  const [selectedWhatsAppOrderCode, setSelectedWhatsAppOrderCode] = useState("");
 
   // Order search/filter
   const [orderSearch, setOrderSearch] = useState("");
   const [orderStatusFilter, setOrderStatusFilter] = useState<"all" | OrderStatus>("all");
   const [orderScopeFilter, setOrderScopeFilter] = useState<"all" | "live_ops" | "test_only">("all");
+  const [previewInvoiceOrder, setPreviewInvoiceOrder] = useState<OrderRecord | null>(null);
 
   // Menu editing modal
   const [editingItem, setEditingItem] = useState<Partial<MenuItem> | null>(null);
@@ -163,12 +179,109 @@ export function AdminDashboardClient({
     Record<string, { name: string; priceInr: string; description: string }>
   >({});
 
-  const refreshDashboard = async () => {
-    const res = await fetch("/api/admin/dashboard");
+  const refreshDashboard = useCallback(async (syncSettings = true) => {
+    const res = await fetch("/api/admin/dashboard", { cache: "no-store" });
     if (res.ok) {
       const data = await res.json();
       setSnapshot(data);
-      setSettingsForm(data.settings);
+      if (syncSettings) {
+        setSettingsForm(data.settings);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const poll = setInterval(() => {
+      void refreshDashboard(false);
+    }, 10_000);
+    return () => clearInterval(poll);
+  }, [refreshDashboard]);
+
+  const handleRetryWhatsAppMessage = async (messageId: string) => {
+    setRetryingWhatsAppId(messageId);
+    try {
+      const response = await fetch("/api/admin/whatsapp/retry", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messageId }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        pushToast({
+          type: "error",
+          title: "WhatsApp Retry Failed",
+          description: result.error ?? "Unable to retry notification.",
+        });
+        return;
+      }
+      pushToast({
+        type: "info",
+        title: "WhatsApp Retry Attempted",
+        description: result.message,
+      });
+      await refreshDashboard();
+    } catch {
+      pushToast({
+        type: "error",
+        title: "WhatsApp Retry Failed",
+        description: "Unable to reach the notification service.",
+      });
+    } finally {
+      setRetryingWhatsAppId(null);
+    }
+  };
+
+  const handleWhatsAppAction = async (
+    action: "test_message" | "test_invoice" | "resend_invoice"
+  ) => {
+    const orderCode =
+      eligibleWhatsAppTestOrders.find(
+        (order) => order.orderCode === selectedWhatsAppOrderCode
+      )?.orderCode ?? eligibleWhatsAppTestOrders[0]?.orderCode;
+    if (action !== "test_message" && !orderCode) {
+      pushToast({
+        type: "error",
+        title: "No eligible test order",
+        description:
+          "A paid, server-verified test order with WhatsApp consent and the authorized recipient is required.",
+      });
+      return;
+    }
+
+    setWhatsAppAction(action);
+    try {
+      const response = await fetch("/api/admin/whatsapp/actions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          ...(action === "test_message" ? {} : { orderCode }),
+          requestId: crypto.randomUUID(),
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        pushToast({
+          type: "error",
+          title: "WhatsApp action failed",
+          description: result.error ?? "Unable to process WhatsApp request.",
+        });
+        return;
+      }
+      pushToast({
+        type: "info",
+        title: "WhatsApp attempt submitted",
+        description: result.message,
+      });
+      await refreshDashboard();
+    } catch {
+      pushToast({
+        type: "error",
+        title: "WhatsApp action failed",
+        description: "Unable to reach the notification service.",
+      });
+    } finally {
+      setWhatsAppAction(null);
     }
   };
 
@@ -278,10 +391,17 @@ export function AdminDashboardClient({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id, ...patch }),
     });
-    if (res.ok) {
-      pushToast({ type: "success", title: "Order Updated" });
-      await refreshDashboard();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      pushToast({
+        type: "error",
+        title: "Order Update Rejected",
+        description: data.error ?? "Unable to update order.",
+      });
+      return;
     }
+    pushToast({ type: "success", title: "Order Updated" });
+    await refreshDashboard(false);
   };
 
   // Rider & Zone Actions
@@ -507,6 +627,18 @@ export function AdminDashboardClient({
     });
   }, [snapshot.orders, orderSearch, orderStatusFilter, orderScopeFilter]);
 
+  const eligibleWhatsAppTestOrders = useMemo(
+    () =>
+      snapshot.orders.filter(
+        (order) =>
+          order.paymentStatus === "paid" &&
+          order.razorpaySignatureVerified &&
+          (order.isTestOrder || order.paymentMode === "test") &&
+          order.whatsappOptIn
+      ),
+    [snapshot.orders]
+  );
+
   const originUrl =
     typeof window !== "undefined"
       ? window.location.origin
@@ -709,8 +841,7 @@ export function AdminDashboardClient({
                 </h2>
                 {snapshot.eventLogs.length === 0 ? (
                   <p className="mt-3 text-xs text-cream/60">
-                    System events (orders, catering, WhatsApp hooks) are logged
-                    here for future integrations.
+                    Order and catering events are recorded here.
                   </p>
                 ) : (
                   <ul className="mt-4 space-y-2 text-xs">
@@ -729,6 +860,173 @@ export function AdminDashboardClient({
                     ))}
                   </ul>
                 )}
+
+                <div className="mt-6 border-t border-white/10 pt-4">
+                <h3 className="font-display text-xl font-bold uppercase">
+                  WhatsApp Notifications (
+                  {snapshot.whatsappMessageLogs.length})
+                </h3>
+                <p className="mt-1 text-xs text-cream/55">
+                  Provider: {(settingsForm.whatsappProvider ?? "meta").toUpperCase()} ·{" "}
+                  {settingsForm.whatsappCloudApiEnabled
+                    ? "notifications enabled"
+                    : "notifications disabled"}
+                </p>
+                <div className="mt-3 flex flex-wrap items-end gap-2">
+                  <label className="min-w-52 space-y-1 text-xs text-cream/65">
+                    <span>Paid, verified test order with customer consent</span>
+                    <select
+                      value={
+                        eligibleWhatsAppTestOrders.some(
+                          (order) => order.orderCode === selectedWhatsAppOrderCode
+                        )
+                          ? selectedWhatsAppOrderCode
+                          : eligibleWhatsAppTestOrders[0]?.orderCode ?? ""
+                      }
+                      onChange={(event) =>
+                        setSelectedWhatsAppOrderCode(event.target.value)
+                      }
+                      className="w-full border border-white/15 bg-obsidian px-2 py-2 text-xs text-cream"
+                    >
+                      {eligibleWhatsAppTestOrders.length === 0 ? (
+                        <option value="">No eligible test orders</option>
+                      ) : (
+                        eligibleWhatsAppTestOrders.map((order) => (
+                          <option key={order.orderCode} value={order.orderCode}>
+                            {order.orderCode} · {order.customerName}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => handleWhatsAppAction("test_message")}
+                    disabled={
+                      whatsappAction !== null ||
+                      !snapshot.whatsappLogStorageAvailable ||
+                      !settingsForm.whatsappCloudApiEnabled ||
+                      settingsForm.whatsappProvider !== "twilio"
+                    }
+                    className="border border-gold/40 px-3 py-2 text-[10px] font-bold tracking-wider text-gold uppercase disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {whatsappAction === "test_message"
+                      ? "Sending..."
+                      : "Send test message"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleWhatsAppAction("test_invoice")}
+                    disabled={
+                      whatsappAction !== null ||
+                      !snapshot.whatsappLogStorageAvailable ||
+                      !settingsForm.whatsappCloudApiEnabled ||
+                      eligibleWhatsAppTestOrders.length === 0
+                    }
+                    className="border border-gold/40 px-3 py-2 text-[10px] font-bold tracking-wider text-gold uppercase disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {whatsappAction === "test_invoice"
+                      ? "Sending..."
+                      : "Send test PDF invoice"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleWhatsAppAction("resend_invoice")}
+                    disabled={
+                      whatsappAction !== null ||
+                      !snapshot.whatsappLogStorageAvailable ||
+                      !settingsForm.whatsappCloudApiEnabled ||
+                      eligibleWhatsAppTestOrders.length === 0
+                    }
+                    className="border border-white/20 px-3 py-2 text-[10px] font-bold tracking-wider text-cream uppercase disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {whatsappAction === "resend_invoice"
+                      ? "Resending..."
+                      : "Resend invoice"}
+                  </button>
+                </div>
+                {!snapshot.whatsappLogStorageAvailable ? (
+                  <p className="mt-3 text-xs text-gold/80">
+                    Persistent WhatsApp logs are unavailable. Configure Supabase
+                    and apply migrations 006–008 to enable delivery tracking.
+                  </p>
+                ) : snapshot.whatsappMessageLogs.length === 0 ? (
+                  <p className="mt-3 text-xs text-cream/60">
+                    No WhatsApp notifications have been attempted.
+                  </p>
+                ) : (
+                  <ul className="mt-3 space-y-2 text-xs">
+                    {snapshot.whatsappMessageLogs.slice(0, 8).map((message) => (
+                      <li
+                        key={message.id}
+                        className="border-b border-white/10 pb-2"
+                      >
+                        <div className="flex flex-wrap justify-between gap-2">
+                          <span className="font-mono text-gold">
+                            {message.orderCode} ·{" "}
+                            {message.eventType.replace(/_/g, " ")} ·{" "}
+                            {message.provider.toUpperCase()}
+                          </span>
+                          <span
+                            className={
+                              message.status === "failed"
+                                ? "font-bold text-mafia-red uppercase"
+                                : message.status === "delivered" ||
+                                    message.status === "read"
+                                  ? "font-bold text-emerald-400 uppercase"
+                                  : "font-bold text-cream/65 uppercase"
+                            }
+                          >
+                            {message.status}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-cream/55">
+                          {message.environment} ·{" "}
+                          {message.templateName
+                            ? `${message.templateName} · `
+                            : ""}
+                          {new Date(message.updatedAt).toLocaleString("en-IN")}
+                          {message.recipientPhone
+                            ? ` · +${message.recipientPhone.slice(0, 2)}••••${message.recipientPhone.slice(-4)}`
+                            : ""}
+                        </p>
+                        {message.failureReason && (
+                          <p className="mt-1 break-all text-cream/50">
+                            {message.failureReason}
+                          </p>
+                        )}
+                        {message.providerMessageId && (
+                          <p className="mt-1 break-all font-mono text-cream/50">
+                            Message SID: {message.providerMessageId}
+                          </p>
+                        )}
+                        {message.retryCount > 0 && (
+                          <p className="mt-1 text-cream/50">
+                            Retry attempts: {message.retryCount}/3
+                          </p>
+                        )}
+                        {message.retryable &&
+                          message.retryCount < 3 &&
+                          (message.status === "failed" ||
+                            message.status === "skipped") && (
+                            <button
+                              type="button"
+                              disabled={retryingWhatsAppId === message.id}
+                              onClick={() =>
+                                handleRetryWhatsAppMessage(message.id)
+                              }
+                              className="mt-2 border border-gold/40 px-2.5 py-1 text-[10px] font-bold tracking-wider text-gold uppercase hover:border-gold disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {retryingWhatsAppId === message.id
+                                ? "Retrying..."
+                                : "Retry notification"}
+                            </button>
+                          )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                </div>
               </div>
             </div>
           </div>
@@ -811,7 +1109,7 @@ export function AdminDashboardClient({
                           {order.tableNumber ? ` (T${order.tableNumber})` : ""}
                         </span>
                         <span className="bg-mafia-red/25 px-2 py-0.5 text-[10px] font-bold text-flame uppercase">
-                          {ORDER_STAGE_LABELS[order.status]}
+                          {getStageLabelForOrder(order.status, order.orderType)}
                         </span>
                         <span className="border border-gold/30 px-2 py-0.5 text-[10px] font-bold text-gold uppercase">
                           {order.paymentStatus.replace("_", " ")}
@@ -851,13 +1149,31 @@ export function AdminDashboardClient({
                       <p className="font-display text-2xl font-bold text-gold">
                         {formatInr(order.totalInr)}
                       </p>
-                      <Link
-                        href={`/invoice/${order.orderCode}`}
-                        target="_blank"
-                        className="mt-1 inline-flex items-center gap-1 text-xs font-bold text-cream/80 underline hover:text-gold"
-                      >
-                        <FileText className="h-3 w-3" /> {order.invoiceNumber}
-                      </Link>
+                      <div className="mt-1 flex flex-wrap items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewInvoiceOrder(order)}
+                          className="inline-flex items-center gap-1 border border-gold/40 bg-obsidian px-2 py-1 text-[11px] font-bold text-gold hover:bg-gold hover:text-obsidian"
+                        >
+                          <Eye className="h-3 w-3" /> Preview
+                        </button>
+                        <a
+                          href={`/api/orders/invoice?code=${encodeURIComponent(
+                            order.orderCode
+                          )}`}
+                          download
+                          className="inline-flex items-center gap-1 border border-white/20 bg-obsidian px-2 py-1 text-[11px] font-bold text-cream/85 hover:border-gold hover:text-gold"
+                        >
+                          <Download className="h-3 w-3" /> PDF
+                        </a>
+                        <Link
+                          href={`/invoice/${order.orderCode}`}
+                          target="_blank"
+                          className="inline-flex items-center gap-1 text-xs font-bold text-cream/80 underline hover:text-gold"
+                        >
+                          <FileText className="h-3 w-3" /> {order.invoiceNumber}
+                        </Link>
+                      </div>
                     </div>
                   </div>
 
@@ -873,32 +1189,52 @@ export function AdminDashboardClient({
                   {/* Stage Controls + Rider Assignment + Payment Recording */}
                   <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3">
                     <div className="flex flex-wrap gap-1.5">
-                      {(
-                        [
-                          "placed",
-                          "accepted",
-                          "preparing",
-                          "packed_ready",
-                          "out_for_delivery",
-                          "delivered",
-                          "cancelled",
-                        ] as const
-                      ).map((st) => (
-                        <button
-                          key={st}
-                          type="button"
-                          onClick={() =>
-                            handleOrderPatch(order.id, { status: st })
-                          }
-                          className={`border px-2.5 py-1.5 text-[10px] font-bold uppercase ${
-                            order.status === st
-                              ? "border-flame bg-flame text-obsidian"
-                              : "border-white/15 bg-obsidian text-cream/75 hover:border-white/40"
-                          }`}
-                        >
-                          {ORDER_STAGE_LABELS[st]}
-                        </button>
-                      ))}
+                      {(order.orderType === "delivery"
+                        ? ([
+                            "placed",
+                            "accepted",
+                            "preparing",
+                            "packed_ready",
+                            "out_for_delivery",
+                            "delivered",
+                            "cancelled",
+                          ] as const)
+                        : ([
+                            "placed",
+                            "accepted",
+                            "preparing",
+                            "packed_ready",
+                            "delivered",
+                            "cancelled",
+                          ] as const)
+                      ).map((st) => {
+                        const isCurrent = order.status === st;
+                        const allowedNext = getAllowedNextStatuses(
+                          order.orderType,
+                          order.status,
+                          "admin"
+                        );
+                        const canTransition = allowedNext.includes(st);
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            disabled={!isCurrent && !canTransition}
+                            onClick={() =>
+                              handleOrderPatch(order.id, { status: st })
+                            }
+                            className={`border px-2.5 py-1.5 text-[10px] font-bold uppercase ${
+                              isCurrent
+                                ? "border-flame bg-flame text-obsidian"
+                                : canTransition
+                                ? "border-gold/50 bg-obsidian text-gold hover:border-gold"
+                                : "border-white/10 bg-obsidian/50 text-cream/35 disabled:cursor-not-allowed"
+                            }`}
+                          >
+                            {getStageLabelForOrder(st, order.orderType)}
+                          </button>
+                        );
+                      })}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -2551,7 +2887,24 @@ export function AdminDashboardClient({
                     })
                   }
                 />
-                <span>Enable WhatsApp Cloud API Event Hook (Future)</span>
+                <span>Enable WhatsApp Notifications</span>
+              </label>
+              <label className="space-y-1">
+                <span>WhatsApp provider</span>
+                <select
+                  value={settingsForm.whatsappProvider ?? "meta"}
+                  onChange={(e) =>
+                    setSettingsForm({
+                      ...settingsForm,
+                      whatsappProvider:
+                        e.target.value === "twilio" ? "twilio" : "meta",
+                    })
+                  }
+                  className="w-full border border-white/15 bg-obsidian px-3 py-2 text-sm"
+                >
+                  <option value="meta">Meta Cloud API</option>
+                  <option value="twilio">Twilio WhatsApp Sandbox</option>
+                </select>
               </label>
               <label className="flex items-center gap-2">
                 <input
@@ -2896,6 +3249,50 @@ export function AdminDashboardClient({
               Save Dish
             </button>
           </form>
+        </div>
+      )}
+      {previewInvoiceOrder && (
+        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-obsidian/90 p-4 py-8 backdrop-blur-sm">
+          <div className="w-full max-w-3xl space-y-3">
+            <div className="no-print flex flex-wrap items-center justify-between gap-2 border border-white/15 bg-charcoal p-3.5">
+              <div>
+                <p className="text-[10px] font-bold tracking-[0.2em] text-gold uppercase">
+                  Admin Invoice Preview
+                </p>
+                <p className="font-mono text-xs text-cream">
+                  {previewInvoiceOrder.invoiceNumber} •{" "}
+                  {previewInvoiceOrder.orderCode}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href={`/api/orders/invoice?code=${encodeURIComponent(
+                    previewInvoiceOrder.orderCode
+                  )}`}
+                  download
+                  className="inline-flex items-center gap-1.5 border border-white/20 bg-obsidian px-3 py-1.5 text-xs font-bold uppercase hover:border-gold hover:text-gold"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download PDF
+                </a>
+                <Link
+                  href={`/invoice/${previewInvoiceOrder.orderCode}`}
+                  target="_blank"
+                  className="inline-flex items-center gap-1.5 bg-gold px-3.5 py-1.5 text-xs font-extrabold text-obsidian uppercase hover:bg-cream"
+                >
+                  <Printer className="h-3.5 w-3.5" /> Full Print View
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setPreviewInvoiceOrder(null)}
+                  className="border border-white/20 bg-obsidian p-1.5 text-cream/75 hover:border-flame hover:text-cream"
+                  aria-label="Close invoice preview"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <InvoicePaper order={previewInvoiceOrder} settings={settingsForm} />
+          </div>
         </div>
       )}
     </div>

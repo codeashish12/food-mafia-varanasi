@@ -52,6 +52,7 @@ const checkoutFormSchema = z
     deliveryZoneId: z.string().optional().default(""),
     deliveryAddress: z.string().trim().max(300).optional().default(""),
     specialInstructions: z.string().trim().max(300).optional().default(""),
+    whatsappOptIn: z.boolean().default(false),
     paymentMethod: z
       .enum(["whatsapp_request", "cod", "pay_at_counter", "dev_test", "razorpay_test"])
       .default("whatsapp_request"),
@@ -135,6 +136,7 @@ export function CartDrawer({
       deliveryZoneId: activeZones[0]?.id ?? "",
       deliveryAddress: "",
       specialInstructions: "",
+      whatsappOptIn: false,
       paymentMethod: "whatsapp_request",
     },
   });
@@ -1073,6 +1075,19 @@ export function CartDrawer({
                         className="w-full border border-white/15 bg-charcoal px-3 py-2.5 text-sm text-cream placeholder:text-cream/35 focus:border-flame focus:outline-none"
                       />
                     </div>
+
+                    <label className="flex items-start gap-2 text-xs leading-relaxed text-cream/70">
+                      <input
+                        type="checkbox"
+                        {...register("whatsappOptIn")}
+                        className="mt-0.5 accent-emerald-500"
+                      />
+                      <span>
+                        Send me order and delivery updates on WhatsApp, including
+                        my invoice. You can opt out by replying STOP. This is
+                        optional and is not marketing.
+                      </span>
+                    </label>
 
                     {/* Payment Method Selection */}
                     <div className="space-y-2 border border-white/10 bg-charcoal/50 p-3.5">

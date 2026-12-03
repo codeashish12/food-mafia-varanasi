@@ -16,31 +16,15 @@ export interface AutomationHookResult {
   note: string;
 }
 
-/**
- * Future Automation & Notification Service Architecture
- * Clean interfaces ready for WhatsApp Business Cloud API, PDF invoice delivery,
- * automated sales reports, rider GPS streams, and consent-based campaigns.
- * Requires no paid API credentials to operate.
- */
+/** This compatibility hook records events; WhatsApp sends are triggered by verified workflows. */
 export async function dispatchFutureAutomations(
-  event: EventLogRecord,
-  flags: { whatsappCloudApiEnabled: boolean }
+  event: EventLogRecord
 ): Promise<AutomationHookResult[]> {
-  const results: AutomationHookResult[] = [];
-
-  if (flags.whatsappCloudApiEnabled) {
-    results.push({
-      dispatched: false,
-      channel: "whatsapp_cloud_api",
-      note: `WhatsApp Cloud API webhook queued for ${event.eventType} (awaiting Meta token configuration).`,
-    });
-  } else {
-    results.push({
+  return [
+    {
       dispatched: false,
       channel: "event_bus",
-      note: `Event ${event.eventType} recorded for future automation hooks.`,
-    });
-  }
-
-  return results;
+      note: `Event ${event.eventType} recorded; notification delivery is handled by payment and status workflows.`,
+    },
+  ];
 }

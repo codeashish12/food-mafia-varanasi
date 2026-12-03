@@ -1,7 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getAuthenticatedAdmin } from "@/lib/auth";
-import { getAdminSnapshot, updateOrderAdmin } from "@/lib/data-store";
+import {
+  getAdminSnapshot,
+  getOrderById,
+  getRestaurantSettings,
+  getRidersPublic,
+  updateOrderAdmin,
+} from "@/lib/data-store";
+import { sendOrderStatusNotification } from "@/lib/integrations/whatsapp";
+import { validateOrderTransition } from "@/lib/order-workflow";
 
 const patchOrderSchema = z.object({
   id: z.string().min(1),
@@ -125,9 +133,56 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
+    const previous = await getOrderById(parsed.data.id);
+    if (!previous) {
+      return NextResponse.json({ error: "Order not found." }, { status: 404 });
+    }
+
+    if (parsed.data.assignedRiderId) {
+      const riders = await getRidersPublic();
+      if (!riders.some((r) => r.id === parsed.data.assignedRiderId)) {
+        return NextResponse.json(
+          { error: "Selected delivery rider was not found." },
+          { status: 400 }
+        );
+      }
+    }
+
+    const transition = validateOrderTransition({
+      order: previous,
+      nextStatus: parsed.data.status,
+      assignedRiderId: parsed.data.assignedRiderId,
+      actor: "admin",
+      staffRole: admin.role,
+    });
+    if (!transition.valid) {
+      return NextResponse.json(
+        { error: transition.reason },
+        { status: transition.statusCode }
+      );
+    }
+
     const updated = await updateOrderAdmin(parsed.data.id, parsed.data);
     if (!updated) {
       return NextResponse.json({ error: "Order not found." }, { status: 404 });
+    }
+    if (parsed.data.status && previous.status !== updated.status) {
+      try {
+        await sendOrderStatusNotification(
+          updated,
+          await getRestaurantSettings(),
+          updated.status
+        );
+      } catch (notificationError) {
+        console.error("WhatsApp status notification could not be dispatched", {
+          orderCode: updated.orderCode,
+          stage: "admin_status_notification",
+          errorType:
+            notificationError instanceof Error
+              ? notificationError.name
+              : typeof notificationError,
+        });
+      }
     }
     return NextResponse.json({ ok: true, order: updated });
   } catch (error) {

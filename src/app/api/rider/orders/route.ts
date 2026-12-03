@@ -7,6 +7,8 @@ import {
   getRiderAssignedOrders,
   updateOrderAdmin,
 } from "@/lib/data-store";
+import { sendOrderStatusNotification } from "@/lib/integrations/whatsapp";
+import { validateOrderTransition } from "@/lib/order-workflow";
 
 const riderUpdateSchema = z.object({
   orderId: z.string().min(1),
@@ -61,11 +63,49 @@ export async function PATCH(req: NextRequest) {
     const settings = await getRestaurantSettings();
 
     if (parsed.data.action === "pickup") {
+      const pickupTransition = validateOrderTransition({
+        order,
+        nextStatus: "out_for_delivery",
+        actor: "rider",
+      });
+      if (!pickupTransition.valid) {
+        return NextResponse.json(
+          { error: pickupTransition.reason },
+          { status: pickupTransition.statusCode }
+        );
+      }
+
       const updated = await updateOrderAdmin(order.id, {
         status: "out_for_delivery",
         note: `Picked up by rider ${rider.name}`,
       });
+      if (updated && order.status !== updated.status) {
+        try {
+          await sendOrderStatusNotification(updated, settings, updated.status);
+        } catch (notificationError) {
+          console.error("WhatsApp status notification could not be dispatched", {
+            orderCode: updated.orderCode,
+            stage: "rider_pickup_notification",
+            errorType:
+              notificationError instanceof Error
+                ? notificationError.name
+                : typeof notificationError,
+          });
+        }
+      }
       return NextResponse.json({ order: updated });
+    }
+
+    const deliverTransition = validateOrderTransition({
+      order,
+      nextStatus: "delivered",
+      actor: "rider",
+    });
+    if (!deliverTransition.valid) {
+      return NextResponse.json(
+        { error: deliverTransition.reason },
+        { status: deliverTransition.statusCode }
+      );
     }
 
     if (settings.requireDeliveryOtp && order.deliveryOtp) {
@@ -85,6 +125,20 @@ export async function PATCH(req: NextRequest) {
       note: `Delivered by rider ${rider.name}`,
     });
 
+    if (updated && order.status !== updated.status) {
+      try {
+        await sendOrderStatusNotification(updated, settings, updated.status);
+      } catch (notificationError) {
+        console.error("WhatsApp status notification could not be dispatched", {
+          orderCode: updated.orderCode,
+          stage: "rider_delivered_notification",
+          errorType:
+            notificationError instanceof Error
+              ? notificationError.name
+              : typeof notificationError,
+        });
+      }
+    }
     return NextResponse.json({ order: updated });
   } catch (err) {
     console.error("PATCH /api/rider/orders failed:", err);

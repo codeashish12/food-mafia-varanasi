@@ -10,10 +10,12 @@ import {
 } from "@/lib/data-store";
 import {
   getAuthenticatedAdmin,
+  hasConfiguredAdminSessionSecret,
   grantBrowserOrderAccessCookie,
 } from "@/lib/auth";
 import {
   getRazorpayErrorDetails,
+  getRazorpayRuntimeDiagnostics,
   getRazorpayTestClient,
   inrToPaise,
   isTestStageMode,
@@ -23,6 +25,7 @@ import { orderRequestSchema } from "@/lib/validation";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { generateDeliveryOtp, generateShortCode } from "@/lib/utils";
 import { normalizePhone10 } from "@/lib/order-privacy";
+import { recordExplicitWhatsAppConsent } from "@/lib/integrations/whatsapp";
 
 const cateringAdvanceOrderSchema = z.object({
   purpose: z.literal("catering_advance"),
@@ -44,6 +47,12 @@ export async function POST(req: NextRequest) {
   try {
     rzpClient = getRazorpayTestClient();
   } catch (cfgErr) {
+    console.error("POST /api/payments/razorpay/create-order configuration failed", {
+      stage: "razorpay_configuration",
+      requestId: req.headers.get("x-vercel-id"),
+      ...getRazorpayRuntimeDiagnostics(),
+      errorType: cfgErr instanceof Error ? cfgErr.name : typeof cfgErr,
+    });
     return NextResponse.json(
       {
         error:
@@ -172,6 +181,29 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (
+      process.env.NODE_ENV === "production" &&
+      !hasConfiguredAdminSessionSecret()
+    ) {
+      failureStage = "browser_order_access_preflight";
+      console.error(
+        "POST /api/payments/razorpay/create-order configuration failed",
+        {
+          stage: failureStage,
+          requestId: req.headers.get("x-vercel-id"),
+          ...getRazorpayRuntimeDiagnostics(),
+          errorType: "MissingAdminSessionSecret",
+        }
+      );
+      return NextResponse.json(
+        {
+          error:
+            "Order access is not configured on this deployment. Set ADMIN_SESSION_SECRET to at least 16 non-whitespace characters.",
+        },
+        { status: 503 }
+      );
+    }
+
     if (parsed.data.idempotencyKey) {
       const existing = await findOrderByIdempotencyKey(
         parsed.data.idempotencyKey
@@ -268,6 +300,10 @@ export async function POST(req: NextRequest) {
       status: "placed",
       paymentStatus: "pending",
       paymentMethod: "razorpay_test",
+      whatsappOptIn: parsed.data.whatsappOptIn,
+      whatsappOptInAt: parsed.data.whatsappOptIn
+        ? new Date().toISOString()
+        : undefined,
       razorpayOrderId: rzpOrder.id,
       razorpaySignatureVerified: false,
       paymentMode: "test",
@@ -281,6 +317,10 @@ export async function POST(req: NextRequest) {
       isTestOrder: true,
       idempotencyKey: parsed.data.idempotencyKey || undefined,
     });
+
+    if (order.whatsappOptIn) {
+      await recordExplicitWhatsAppConsent(order.customerPhone);
+    }
 
     failureStage = "browser_order_access";
     await grantBrowserOrderAccessCookie(order.orderCode);
@@ -317,12 +357,13 @@ export async function POST(req: NextRequest) {
     const details = getRazorpayErrorDetails(error);
     console.error("POST /api/payments/razorpay/create-order failed", {
       stage: failureStage,
+      requestId: req.headers.get("x-vercel-id"),
+      ...getRazorpayRuntimeDiagnostics(),
       errorType: error instanceof Error ? error.name : typeof error,
       providerStatusCode: details.statusCode ?? null,
       providerCode: details.code ?? null,
       providerDescription: details.description ?? null,
       providerReason: details.reason ?? null,
-      errorMessage: details.message ?? null,
     });
 
     const authenticationFailed =

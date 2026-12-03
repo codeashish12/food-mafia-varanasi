@@ -34,6 +34,10 @@ yarn-error.log*
 # local fallback data store
 /.data/
 
+# vercel & supabase local state
+.vercel
+supabase/.temp/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts

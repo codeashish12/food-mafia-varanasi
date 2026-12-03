@@ -62,9 +62,15 @@ body {
 }
 
 @media print {
+  @page {
+    size: A4;
+    margin: 10mm;
+  }
   body {
     background: #ffffff !important;
     color: #111111 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
   .film-grain::before {
     display: none !important;

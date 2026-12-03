@@ -33,6 +33,7 @@ import {
   SpiceLevel,
   StoreSnapshot,
   SwiggyImportCandidate,
+  WhatsAppMessageLogRecord,
 } from "@/types/restaurant";
 import { INITIAL_SEED_DATA } from "@/lib/seed-data";
 import {
@@ -54,9 +55,35 @@ const DATA_DIR = IS_SERVERLESS
   : path.join(process.cwd(), ".data");
 const STORE_PATH = path.join(DATA_DIR, "store.json");
 
+function defaultWhatsAppProvider(): "meta" | "twilio" {
+  return process.env.WHATSAPP_PROVIDER?.trim().toLowerCase() === "twilio"
+    ? "twilio"
+    : "meta";
+}
+
 const globalForStore = globalThis as unknown as {
   __foodMafiaMemoryStore?: StoreSnapshot;
+  __foodMafiaStoreQueue?: Promise<unknown>;
 };
+
+const UUID_REGEX =
+  /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+
+function isUuid(value?: string | null): value is string {
+  return Boolean(value && UUID_REGEX.test(value.trim()));
+}
+
+function ensureSupabaseUuid(value?: string | null): string {
+  return isUuid(value) ? value.trim() : crypto.randomUUID();
+}
+
+function assertHostedPersistentStorage(operation: string): void {
+  if (IS_SERVERLESS && !isSupabaseAdminConfigured()) {
+    throw new Error(
+      `Persistent Supabase database is required for "${operation}" on hosted deployments. Configure NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.`
+    );
+  }
+}
 
 function mergeMenuItemDefaults(item: Partial<MenuItem>): MenuItem {
   const seedMatch = INITIAL_SEED_DATA.menuItems.find((m) => m.id === item.id);
@@ -134,6 +161,8 @@ function normalizeOrderRecord(o: Partial<OrderRecord>): OrderRecord {
     razorpaySignatureVerified: Boolean(o.razorpaySignatureVerified),
     paymentMode: o.paymentMode ?? (o.paymentMethod === "razorpay_test" ? "test" : "offline"),
     paymentFailureReason: o.paymentFailureReason,
+    whatsappOptIn: Boolean(o.whatsappOptIn),
+    whatsappOptInAt: o.whatsappOptInAt,
     channel: (o.channel ?? "web_request") as OrderRecord["channel"],
     assignedRiderId: o.assignedRiderId,
     assignedRiderName: o.assignedRiderName,
@@ -153,65 +182,133 @@ function normalizeOrderRecord(o: Partial<OrderRecord>): OrderRecord {
   };
 }
 
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function hydrateLocalSnapshot(parsed: Partial<StoreSnapshot>): StoreSnapshot {
+  return {
+    ...INITIAL_SEED_DATA,
+    ...parsed,
+    settings: {
+      ...INITIAL_SEED_DATA.settings,
+      ...(parsed.settings ?? {}),
+      whatsappProvider:
+        parsed.settings?.whatsappProvider ?? defaultWhatsAppProvider(),
+      deliveryZones:
+        parsed.settings?.deliveryZones ?? INITIAL_SEED_DATA.settings.deliveryZones,
+      approvedCateringTypes:
+        parsed.settings?.approvedCateringTypes ??
+        INITIAL_SEED_DATA.settings.approvedCateringTypes,
+    },
+    menuItems: (parsed.menuItems ?? INITIAL_SEED_DATA.menuItems).map(
+      mergeMenuItemDefaults
+    ),
+    orders: (parsed.orders ?? []).map(normalizeOrderRecord),
+    coupons: parsed.coupons ?? [],
+    riders: parsed.riders ?? [],
+    tables: parsed.tables ?? INITIAL_SEED_DATA.tables,
+    cateringEnquiries: parsed.cateringEnquiries ?? [],
+    customers: parsed.customers ?? [],
+    eventLogs: parsed.eventLogs ?? [],
+    whatsappMessageLogs: (parsed.whatsappMessageLogs ?? []).map((entry) => ({
+      ...entry,
+      provider: entry.provider === "twilio" ? "twilio" : "meta",
+      retryable: Boolean(entry.retryable),
+      retryCount: Number(entry.retryCount ?? 0),
+    })),
+    whatsappOptOuts: parsed.whatsappOptOuts ?? [],
+    whatsappSessions: parsed.whatsappSessions ?? {},
+    paymentTransactions: parsed.paymentTransactions ?? [],
+    mediaAssets: parsed.mediaAssets ?? INITIAL_SEED_DATA.mediaAssets,
+    menuImportQueue:
+      parsed.menuImportQueue ?? INITIAL_SEED_DATA.menuImportQueue,
+  };
+}
+
 async function ensureLocalStore(): Promise<StoreSnapshot> {
   if (globalForStore.__foodMafiaMemoryStore && IS_SERVERLESS) {
     return globalForStore.__foodMafiaMemoryStore;
   }
 
-  try {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    const raw = await fs.readFile(STORE_PATH, "utf-8");
-    const parsed = JSON.parse(raw) as Partial<StoreSnapshot>;
-    const merged: StoreSnapshot = {
-      ...INITIAL_SEED_DATA,
-      ...parsed,
-      settings: {
-        ...INITIAL_SEED_DATA.settings,
-        ...(parsed.settings ?? {}),
-        deliveryZones:
-          parsed.settings?.deliveryZones ?? INITIAL_SEED_DATA.settings.deliveryZones,
-        approvedCateringTypes:
-          parsed.settings?.approvedCateringTypes ??
-          INITIAL_SEED_DATA.settings.approvedCateringTypes,
-      },
-      menuItems: (parsed.menuItems ?? INITIAL_SEED_DATA.menuItems).map(
-        mergeMenuItemDefaults
-      ),
-      orders: (parsed.orders ?? []).map(normalizeOrderRecord),
-      coupons: parsed.coupons ?? [],
-      riders: parsed.riders ?? [],
-      tables: parsed.tables ?? INITIAL_SEED_DATA.tables,
-      cateringEnquiries: parsed.cateringEnquiries ?? [],
-      customers: parsed.customers ?? [],
-      eventLogs: parsed.eventLogs ?? [],
-      paymentTransactions: parsed.paymentTransactions ?? [],
-      mediaAssets: parsed.mediaAssets ?? INITIAL_SEED_DATA.mediaAssets,
-      menuImportQueue:
-        parsed.menuImportQueue ?? INITIAL_SEED_DATA.menuImportQueue,
-    };
-    globalForStore.__foodMafiaMemoryStore = merged;
-    return merged;
-  } catch {
-    const fresh = structuredClone(INITIAL_SEED_DATA);
-    globalForStore.__foodMafiaMemoryStore = fresh;
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 5; attempt++) {
     try {
-      await fs.mkdir(DATA_DIR, { recursive: true });
-      await fs.writeFile(STORE_PATH, JSON.stringify(fresh, null, 2), "utf-8");
-    } catch {
-      // Read-only filesystem fallback
+      const raw = await fs.readFile(STORE_PATH, "utf-8");
+      const parsed = JSON.parse(raw) as Partial<StoreSnapshot>;
+      const merged = hydrateLocalSnapshot(parsed);
+      globalForStore.__foodMafiaMemoryStore = merged;
+      return merged;
+    } catch (error) {
+      lastError = error;
+      const errCode = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (errCode === "ENOENT") {
+        const fresh = structuredClone(INITIAL_SEED_DATA);
+        globalForStore.__foodMafiaMemoryStore = fresh;
+        if (!IS_SERVERLESS) {
+          await saveLocalStore(fresh);
+        }
+        return fresh;
+      }
+      if (attempt < 4) {
+        await sleepMs(25 * (attempt + 1));
+      }
     }
-    return fresh;
   }
+
+  if (globalForStore.__foodMafiaMemoryStore) {
+    return globalForStore.__foodMafiaMemoryStore;
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Unable to read local restaurant data store.");
 }
 
 async function saveLocalStore(snapshot: StoreSnapshot): Promise<void> {
+  assertHostedPersistentStorage("local store write");
   globalForStore.__foodMafiaMemoryStore = snapshot;
+  const payload = JSON.stringify(snapshot, null, 2);
+  const tmpPath = `${STORE_PATH}.${process.pid}.${Date.now()}.${Math.random()
+    .toString(16)
+    .slice(2, 8)}.tmp`;
   try {
     await fs.mkdir(DATA_DIR, { recursive: true });
-    await fs.writeFile(STORE_PATH, JSON.stringify(snapshot, null, 2), "utf-8");
+    await fs.writeFile(tmpPath, payload, "utf-8");
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        await fs.rename(tmpPath, STORE_PATH);
+        return;
+      } catch (error) {
+        const errCode = (error as NodeJS.ErrnoException | undefined)?.code;
+        if ((errCode === "EPERM" || errCode === "EBUSY") && attempt < 4) {
+          await sleepMs(25 * (attempt + 1));
+          continue;
+        }
+        throw error;
+      }
+    }
   } catch {
-    // Read-only filesystem fallback
+    // Fallback / read-only filesystem tolerance
+    await fs.unlink(tmpPath).catch(() => {});
   }
+}
+
+async function withLocalStoreMutation<T>(
+  mutator: (store: StoreSnapshot) => Promise<T> | T
+): Promise<T> {
+  assertHostedPersistentStorage("state mutation");
+  const prev = globalForStore.__foodMafiaStoreQueue ?? Promise.resolve();
+  let result!: T;
+  const run = prev
+    .catch(() => {})
+    .then(async () => {
+      const store = await ensureLocalStore();
+      result = await mutator(store);
+    });
+  globalForStore.__foodMafiaStoreQueue = run;
+  await run;
+  return result;
 }
 
 function mapSettingsRow(row: Record<string, unknown>): RestaurantSettings {
@@ -283,6 +380,10 @@ function mapSettingsRow(row: Record<string, unknown>): RestaurantSettings {
       ? (row.approved_catering_types as string[])
       : INITIAL_SEED_DATA.settings.approvedCateringTypes,
     whatsappCloudApiEnabled: Boolean(row.whatsapp_cloud_api_enabled),
+    whatsappProvider:
+      row.whatsapp_provider === "twilio" || row.whatsapp_provider === "meta"
+        ? row.whatsapp_provider
+        : defaultWhatsAppProvider(),
     kitchenSoundEnabled:
       row.kitchen_sound_enabled !== undefined
         ? Boolean(row.kitchen_sound_enabled)
@@ -385,6 +486,10 @@ function mapOrderRow(o: Record<string, unknown>): OrderRecord {
     paymentFailureReason: o.payment_failure_reason
       ? String(o.payment_failure_reason)
       : undefined,
+    whatsappOptIn: Boolean(o.whatsapp_opt_in),
+    whatsappOptInAt: o.whatsapp_opt_in_at
+      ? String(o.whatsapp_opt_in_at)
+      : undefined,
     channel: (o.channel ?? "web_request") as OrderRecord["channel"],
     assignedRiderId: o.assigned_rider_id
       ? String(o.assigned_rider_id)
@@ -463,10 +568,7 @@ export async function logRestaurantEvent(
     payload,
     createdAt: new Date().toISOString(),
   };
-  const settings = await getRestaurantSettings();
-  await dispatchFutureAutomations(record, {
-    whatsappCloudApiEnabled: settings.whatsappCloudApiEnabled,
-  });
+  await dispatchFutureAutomations(record);
 
   if (isSupabaseAdminConfigured()) {
     try {
@@ -657,13 +759,20 @@ export async function getRestaurantSettings(): Promise<RestaurantSettings> {
         .select("*")
         .eq("id", "default")
         .maybeSingle();
-      return data ? mapSettingsRow(data) : INITIAL_SEED_DATA.settings;
+      return data ? mapSettingsRow(data) : {
+        ...INITIAL_SEED_DATA.settings,
+        whatsappProvider: defaultWhatsAppProvider(),
+      };
     } catch (err) {
       console.error("Supabase settings read failed, using fallback:", err);
     }
   }
   const store = await ensureLocalStore();
-  return store.settings;
+  return {
+    ...store.settings,
+    whatsappProvider:
+      store.settings.whatsappProvider ?? defaultWhatsAppProvider(),
+  };
 }
 
 export async function updateRestaurantSettings(
@@ -731,6 +840,7 @@ export async function updateRestaurantSettings(
       catering_enabled: merged.cateringEnabled,
       approved_catering_types: merged.approvedCateringTypes,
       whatsapp_cloud_api_enabled: merged.whatsappCloudApiEnabled,
+      whatsapp_provider: merged.whatsappProvider ?? defaultWhatsAppProvider(),
       kitchen_sound_enabled: merged.kitchenSoundEnabled,
       show_demo_menu: merged.showDemoMenu,
       promo_banner_enabled: merged.promoBannerEnabled,
@@ -741,14 +851,30 @@ export async function updateRestaurantSettings(
     return merged;
   }
 
-  const store = await ensureLocalStore();
-  store.settings = merged;
-  await saveLocalStore(store);
-  return merged;
+  return withLocalStoreMutation(async (store) => {
+    const updated: RestaurantSettings = {
+      ...store.settings,
+      whatsappProvider:
+        store.settings.whatsappProvider ?? defaultWhatsAppProvider(),
+      ...next,
+      id: "default",
+      onlinePaymentEnabled: false,
+      updatedAt: new Date().toISOString(),
+    };
+    store.settings = updated;
+    await saveLocalStore(store);
+    return updated;
+  });
 }
 
 export async function getAdminSnapshot(): Promise<
-  Omit<StoreSnapshot, "localAdmin" | "riders"> & { riders: RiderPublic[] }
+  Omit<
+    StoreSnapshot,
+    "localAdmin" | "riders" | "whatsappOptOuts" | "whatsappSessions"
+  > & {
+    riders: RiderPublic[];
+    whatsappLogStorageAvailable: boolean;
+  }
 > {
   if (isSupabaseAdminConfigured()) {
     const supabase = createSupabaseAdminClient()!;
@@ -769,6 +895,7 @@ export async function getAdminSnapshot(): Promise<
       mediaRes,
       importRes,
       txRes,
+      whatsappLogsRes,
     ] = await Promise.all([
       supabase.from("restaurant_settings").select("*").eq("id", "default").maybeSingle(),
       supabase.from("menu_categories").select("*").order("sort_order"),
@@ -786,12 +913,21 @@ export async function getAdminSnapshot(): Promise<
       supabase.from("media_assets").select("*").order("sort_order"),
       supabase.from("menu_import_queue").select("*"),
       supabase.from("payment_transactions").select("*").order("created_at", { ascending: false }).limit(100),
+      supabase.from("whatsapp_message_logs").select("*").order("created_at", { ascending: false }).limit(50),
     ]);
+    if (whatsappLogsRes.error) {
+      console.error("WhatsApp message log query failed", {
+        code: whatsappLogsRes.error.code ?? "unknown",
+      });
+    }
 
     return {
       settings: settingsRes.data
         ? mapSettingsRow(settingsRes.data)
-        : INITIAL_SEED_DATA.settings,
+        : {
+            ...INITIAL_SEED_DATA.settings,
+            whatsappProvider: defaultWhatsAppProvider(),
+          },
       categories: (catsRes.data ?? []).map(mapCategoryRow),
       menuItems: (itemsRes.data ?? []).map(mapMenuItemRow),
       orders: (ordersRes.data ?? []).map(mapOrderRow),
@@ -863,6 +999,10 @@ export async function getAdminSnapshot(): Promise<
         payload: (e.payload ?? {}) as Record<string, unknown>,
         createdAt: String(e.created_at),
       })),
+      whatsappMessageLogs: (whatsappLogsRes.data ?? []).map(
+        mapWhatsAppMessageLogRow
+      ),
+      whatsappLogStorageAvailable: !whatsappLogsRes.error,
       mediaAssets:
         mediaRes.data && mediaRes.data.length > 0
           ? mediaRes.data.map(mapMediaAssetRow)
@@ -891,11 +1031,27 @@ export async function getAdminSnapshot(): Promise<
     };
   }
 
+  assertHostedPersistentStorage("admin snapshot");
   const store = await ensureLocalStore();
-  const { localAdmin: _ignored, riders, ...rest } = store;
+  const {
+    localAdmin: _ignored,
+    riders,
+    whatsappOptOuts: _whatsappOptOuts,
+    whatsappSessions: _whatsappSessions,
+    ...rest
+  } = store;
   void _ignored;
+  void _whatsappOptOuts;
+  void _whatsappSessions;
   return {
     ...rest,
+    settings: {
+      ...rest.settings,
+      whatsappProvider:
+        rest.settings.whatsappProvider ?? defaultWhatsAppProvider(),
+    },
+    whatsappLogStorageAvailable:
+      !process.env.VERCEL || isSupabaseAdminConfigured(),
     riders: riders.map((r) => ({
       id: r.id,
       name: r.name,
@@ -1143,6 +1299,8 @@ export async function createOrderRecord(
       razorpay_signature_verified: Boolean(record.razorpaySignatureVerified),
       payment_mode: record.paymentMode || "offline",
       payment_failure_reason: record.paymentFailureReason || null,
+      whatsapp_opt_in: record.whatsappOptIn,
+      whatsapp_opt_in_at: record.whatsappOptInAt || null,
       channel: record.channel,
       delivery_otp: record.deliveryOtp || null,
       table_number: record.tableNumber || null,
@@ -1154,9 +1312,10 @@ export async function createOrderRecord(
     });
     if (error) throw new Error(error.message);
   } else {
-    const store = await ensureLocalStore();
-    store.orders.unshift(record);
-    await saveLocalStore(store);
+    await withLocalStoreMutation(async (store) => {
+      store.orders.unshift(record);
+      await saveLocalStore(store);
+    });
   }
 
   await logRestaurantEvent("order.placed", {
@@ -1167,6 +1326,530 @@ export async function createOrderRecord(
 
   return record;
 }
+
+  function mapWhatsAppMessageLogRow(
+    row: Record<string, unknown>
+  ): WhatsAppMessageLogRecord {
+    return {
+      id: String(row.id),
+      orderCode: String(row.order_code),
+      eventType: row.event_type as WhatsAppMessageLogRecord["eventType"],
+      provider: row.provider === "twilio" ? "twilio" : "meta",
+      environment: row.environment as WhatsAppMessageLogRecord["environment"],
+      dedupeKey: String(row.dedupe_key),
+      recipientPhone: row.recipient_phone
+        ? String(row.recipient_phone)
+        : undefined,
+      templateName: row.template_name ? String(row.template_name) : undefined,
+      providerMessageId: row.provider_message_id
+        ? String(row.provider_message_id)
+        : undefined,
+      status: row.status as WhatsAppMessageLogRecord["status"],
+      retryable: Boolean(row.retryable),
+      retryCount: Number(row.retry_count ?? 0),
+      failureReason: row.failure_reason
+        ? String(row.failure_reason)
+        : undefined,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+      deliveredAt: row.delivered_at ? String(row.delivered_at) : undefined,
+      readAt: row.read_at ? String(row.read_at) : undefined,
+    };
+  }
+
+  type WhatsAppMessageClaim = Omit<
+    WhatsAppMessageLogRecord,
+    | "id"
+    | "status"
+    | "retryable"
+    | "retryCount"
+    | "createdAt"
+    | "updatedAt"
+    | "providerMessageId"
+    | "failureReason"
+    | "deliveredAt"
+    | "readAt"
+  >;
+
+  export async function claimWhatsAppMessage(
+    claim: WhatsAppMessageClaim
+  ): Promise<WhatsAppMessageLogRecord | null> {
+    const now = new Date().toISOString();
+    const record: WhatsAppMessageLogRecord = {
+      ...claim,
+      id: crypto.randomUUID(),
+      status: "queued",
+      retryable: false,
+      retryCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (isSupabaseAdminConfigured()) {
+      const supabase = createSupabaseAdminClient()!;
+      const { error } = await supabase.from("whatsapp_message_logs").insert({
+        id: record.id,
+        order_code: record.orderCode,
+        event_type: record.eventType,
+        provider: record.provider,
+        environment: record.environment,
+        dedupe_key: record.dedupeKey,
+        recipient_phone: record.recipientPhone ?? null,
+        template_name: record.templateName ?? null,
+        status: record.status,
+        retryable: record.retryable,
+        retry_count: record.retryCount,
+        created_at: record.createdAt,
+        updated_at: record.updatedAt,
+      });
+      if (error?.code === "23505") return null;
+      if (error) throw new Error("WhatsApp notification claim could not be saved.");
+      return record;
+    }
+
+    return withLocalStoreMutation(async (store) => {
+      if (
+        store.whatsappMessageLogs.some(
+          (entry) =>
+            entry.environment === record.environment &&
+            entry.dedupeKey === record.dedupeKey
+        )
+      ) {
+        return null;
+      }
+      store.whatsappMessageLogs.unshift(record);
+      await saveLocalStore(store);
+      return record;
+    });
+  }
+
+  type WhatsAppMessageUpdate = Partial<
+    Pick<
+      WhatsAppMessageLogRecord,
+      | "status"
+      | "retryable"
+      | "retryCount"
+      | "providerMessageId"
+      | "failureReason"
+      | "deliveredAt"
+      | "readAt"
+    >
+  >;
+
+  function toWhatsAppMessageUpdate(
+    patch: WhatsAppMessageUpdate
+  ): Record<string, unknown> {
+    const now = new Date().toISOString();
+    const update: Record<string, unknown> = {
+      updated_at: now,
+    };
+    if (patch.status !== undefined) {
+      update.status = patch.status;
+      if (patch.status === "delivered" && patch.deliveredAt === undefined) {
+        update.delivered_at = now;
+      }
+      if (patch.status === "read" && patch.readAt === undefined) {
+        update.read_at = now;
+      }
+    }
+    if (patch.retryable !== undefined) update.retryable = patch.retryable;
+    if (patch.retryCount !== undefined) update.retry_count = patch.retryCount;
+    if (patch.providerMessageId !== undefined) {
+      update.provider_message_id = patch.providerMessageId;
+    }
+    if (patch.failureReason !== undefined) {
+      update.failure_reason = patch.failureReason;
+    }
+    if (patch.deliveredAt !== undefined) update.delivered_at = patch.deliveredAt;
+    if (patch.readAt !== undefined) update.read_at = patch.readAt;
+    return update;
+  }
+
+  export async function updateWhatsAppMessageLog(
+    id: string,
+    patch: WhatsAppMessageUpdate
+  ): Promise<void> {
+    if (isSupabaseAdminConfigured()) {
+      const supabase = createSupabaseAdminClient()!;
+      const { data, error } = await supabase
+        .from("whatsapp_message_logs")
+        .update(toWhatsAppMessageUpdate(patch))
+        .eq("id", id)
+        .select("id")
+        .maybeSingle();
+      if (error || !data) {
+        throw new Error("WhatsApp notification status could not be saved.");
+      }
+      return;
+    }
+
+    await withLocalStoreMutation(async (store) => {
+      const record = store.whatsappMessageLogs.find((entry) => entry.id === id);
+      if (!record) throw new Error("WhatsApp notification log was not found.");
+      const now = new Date().toISOString();
+      Object.assign(
+        record,
+        patch,
+        patch.status === "delivered" && !record.deliveredAt && patch.deliveredAt === undefined
+          ? { deliveredAt: now }
+          : {},
+        patch.status === "read" && !record.readAt && patch.readAt === undefined
+          ? { readAt: now }
+          : {},
+        { updatedAt: now }
+      );
+      await saveLocalStore(store);
+    });
+  }
+
+  export async function getWhatsAppMessageLogById(
+    id: string
+  ): Promise<WhatsAppMessageLogRecord | null> {
+    if (isSupabaseAdminConfigured()) {
+      const supabase = createSupabaseAdminClient()!;
+      const { data, error } = await supabase
+        .from("whatsapp_message_logs")
+        .select("*")
+        .eq("id", id)
+        .maybeSingle();
+      if (error) throw new Error("WhatsApp notification log could not be loaded.");
+      return data ? mapWhatsAppMessageLogRow(data) : null;
+    }
+
+    const store = await ensureLocalStore();
+    return store.whatsappMessageLogs.find((entry) => entry.id === id) ?? null;
+  }
+
+  export async function getWhatsAppMessageLogByDedupeKey(
+    environment: "test" | "production",
+    dedupeKey: string
+  ): Promise<WhatsAppMessageLogRecord | null> {
+    if (isSupabaseAdminConfigured()) {
+      const supabase = createSupabaseAdminClient()!;
+      const { data, error } = await supabase
+        .from("whatsapp_message_logs")
+        .select("*")
+        .eq("environment", environment)
+        .eq("dedupe_key", dedupeKey)
+        .maybeSingle();
+      if (error) throw new Error("WhatsApp notification log could not be loaded.");
+      return data ? mapWhatsAppMessageLogRow(data) : null;
+    }
+
+    const store = await ensureLocalStore();
+    return (
+      store.whatsappMessageLogs.find(
+        (entry) =>
+          entry.environment === environment && entry.dedupeKey === dedupeKey
+      ) ?? null
+    );
+  }
+
+  export async function listPendingRetryableWhatsAppLogs(
+    environment: "test" | "production",
+    filter?: {
+      provider?: "meta" | "twilio";
+      recipientPhone?: string;
+      orderCode?: string;
+    }
+  ): Promise<WhatsAppMessageLogRecord[]> {
+    if (isSupabaseAdminConfigured()) {
+      const supabase = createSupabaseAdminClient()!;
+      let query = supabase
+        .from("whatsapp_message_logs")
+        .select("*")
+        .eq("environment", environment)
+        .eq("retryable", true)
+        .in("status", ["failed", "skipped"])
+        .lt("retry_count", 3)
+        .order("created_at", { ascending: true })
+        .limit(50);
+      if (filter?.provider) query = query.eq("provider", filter.provider);
+      if (filter?.recipientPhone) {
+        query = query.eq("recipient_phone", filter.recipientPhone);
+      }
+      if (filter?.orderCode) query = query.eq("order_code", filter.orderCode);
+      const { data, error } = await query;
+      if (error) {
+        throw new Error("Pending WhatsApp notifications could not be loaded.");
+      }
+      return (data ?? []).map(mapWhatsAppMessageLogRow);
+    }
+
+    const store = await ensureLocalStore();
+    return store.whatsappMessageLogs
+      .filter((entry) => {
+        if (entry.environment !== environment) return false;
+        if (!entry.retryable) return false;
+        if (entry.status !== "failed" && entry.status !== "skipped") return false;
+        if (entry.retryCount >= 3) return false;
+        if (filter?.provider && entry.provider !== filter.provider) return false;
+        if (
+          filter?.recipientPhone &&
+          entry.recipientPhone !== filter.recipientPhone
+        ) {
+          return false;
+        }
+        if (filter?.orderCode && entry.orderCode !== filter.orderCode) {
+          return false;
+        }
+        return true;
+      })
+      .sort(
+        (a, b) =>
+          new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+      );
+  }
+
+  export async function requeueWhatsAppMessage(
+    id: string
+  ): Promise<WhatsAppMessageLogRecord | null> {
+    const allowedStatuses = ["failed", "skipped"];
+    if (isSupabaseAdminConfigured()) {
+      const supabase = createSupabaseAdminClient()!;
+      const { data: current, error: readError } = await supabase
+        .from("whatsapp_message_logs")
+        .select("*")
+        .eq("id", id)
+        .maybeSingle();
+      if (readError) throw new Error("WhatsApp notification retry could not be loaded.");
+      if (!current) return null;
+
+      const currentRecord = mapWhatsAppMessageLogRow(current);
+      if (
+        !currentRecord.retryable ||
+        !allowedStatuses.includes(currentRecord.status) ||
+        currentRecord.retryCount >= 3
+      ) {
+        return null;
+      }
+
+      const { data: retried, error: updateError } = await supabase
+        .from("whatsapp_message_logs")
+        .update({
+          status: "queued",
+          retryable: false,
+          retry_count: currentRecord.retryCount + 1,
+          failure_reason: null,
+          provider_message_id: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", id)
+        .eq("status", currentRecord.status)
+        .eq("retryable", true)
+        .eq("retry_count", currentRecord.retryCount)
+        .select("*")
+        .maybeSingle();
+      if (updateError) {
+        throw new Error("WhatsApp notification retry could not be saved.");
+      }
+      return retried ? mapWhatsAppMessageLogRow(retried) : null;
+    }
+
+    return withLocalStoreMutation(async (store) => {
+      const record = store.whatsappMessageLogs.find((entry) => entry.id === id);
+      if (
+        !record ||
+        !record.retryable ||
+        !allowedStatuses.includes(record.status) ||
+        record.retryCount >= 3
+      ) {
+        return null;
+      }
+      Object.assign(record, {
+        status: "queued" as const,
+        retryable: false,
+        retryCount: record.retryCount + 1,
+        failureReason: undefined,
+        providerMessageId: undefined,
+        updatedAt: new Date().toISOString(),
+      });
+      await saveLocalStore(store);
+      return record;
+    });
+  }
+
+  export async function updateWhatsAppMessageByProviderId(
+    providerMessageId: string,
+    patch: WhatsAppMessageUpdate
+  ): Promise<WhatsAppMessageLogRecord | null> {
+    if (isSupabaseAdminConfigured()) {
+      const supabase = createSupabaseAdminClient()!;
+      const { data, error } = await supabase
+        .from("whatsapp_message_logs")
+        .update(toWhatsAppMessageUpdate(patch))
+        .eq("provider_message_id", providerMessageId)
+        .select("*")
+        .maybeSingle();
+      if (error) throw new Error("WhatsApp delivery status could not be saved.");
+      return data ? mapWhatsAppMessageLogRow(data) : null;
+    }
+
+    return withLocalStoreMutation(async (store) => {
+      const record = store.whatsappMessageLogs.find(
+        (entry) => entry.providerMessageId === providerMessageId
+      );
+      if (!record) return null;
+      const now = new Date().toISOString();
+      Object.assign(
+        record,
+        patch,
+        patch.status === "delivered" && !record.deliveredAt && patch.deliveredAt === undefined
+          ? { deliveredAt: now }
+          : {},
+        patch.status === "read" && !record.readAt && patch.readAt === undefined
+          ? { readAt: now }
+          : {},
+        { updatedAt: now }
+      );
+      await saveLocalStore(store);
+      return record;
+    });
+  }
+
+  export async function listWhatsAppMessageLogs(
+    limit = 50
+  ): Promise<WhatsAppMessageLogRecord[]> {
+    if (isSupabaseAdminConfigured()) {
+      const supabase = createSupabaseAdminClient()!;
+      const { data, error } = await supabase
+        .from("whatsapp_message_logs")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(limit);
+      if (error) {
+        console.error("WhatsApp message log list failed", {
+          code: error.code ?? "unknown",
+        });
+        return [];
+      }
+      return (data ?? []).map(mapWhatsAppMessageLogRow);
+    }
+    const store = await ensureLocalStore();
+    return store.whatsappMessageLogs.slice(0, limit);
+  }
+
+  export async function isWhatsAppPhoneOptedOut(phone: string): Promise<boolean> {
+    if (isSupabaseAdminConfigured()) {
+      const supabase = createSupabaseAdminClient()!;
+      const { data, error } = await supabase
+        .from("whatsapp_opt_outs")
+        .select("phone")
+        .eq("phone", phone)
+        .maybeSingle();
+      if (error) throw new Error("WhatsApp contact preference could not be checked.");
+      return Boolean(data);
+    }
+    const store = await ensureLocalStore();
+    return store.whatsappOptOuts.includes(phone);
+  }
+
+  export async function recordWhatsAppOptOut(phone: string): Promise<void> {
+    if (isSupabaseAdminConfigured()) {
+      const supabase = createSupabaseAdminClient()!;
+      const { error } = await supabase.from("whatsapp_opt_outs").upsert({
+        phone,
+        created_at: new Date().toISOString(),
+      });
+      if (error) throw new Error("WhatsApp opt-out could not be saved.");
+      return;
+    }
+    await withLocalStoreMutation(async (store) => {
+      if (!store.whatsappOptOuts.includes(phone)) {
+        store.whatsappOptOuts.push(phone);
+        await saveLocalStore(store);
+      }
+    });
+  }
+
+  export async function clearWhatsAppOptOut(phone: string): Promise<void> {
+    if (isSupabaseAdminConfigured()) {
+      const supabase = createSupabaseAdminClient()!;
+      const { error } = await supabase.from("whatsapp_opt_outs").delete().eq("phone", phone);
+      if (error) throw new Error("WhatsApp consent could not be saved.");
+      return;
+    }
+    await withLocalStoreMutation(async (store) => {
+      if (store.whatsappOptOuts.includes(phone)) {
+        store.whatsappOptOuts = store.whatsappOptOuts.filter((entry) => entry !== phone);
+        await saveLocalStore(store);
+      }
+    });
+  }
+
+  export async function recordWhatsAppInboundSession(
+    phone: string,
+    receivedAt = new Date().toISOString()
+  ): Promise<void> {
+    if (!/^91[6-9]\d{9}$/.test(phone)) {
+      throw new Error("WhatsApp session phone is invalid.");
+    }
+    if (isSupabaseAdminConfigured()) {
+      const supabase = createSupabaseAdminClient()!;
+      const { error } = await supabase.from("whatsapp_customer_sessions").upsert(
+        {
+          phone,
+          last_inbound_at: receivedAt,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "phone" }
+      );
+      if (error) throw new Error("WhatsApp customer session could not be saved.");
+      return;
+    }
+
+    await withLocalStoreMutation(async (store) => {
+      store.whatsappSessions[phone] = receivedAt;
+      await saveLocalStore(store);
+    });
+  }
+
+  export async function hasActiveWhatsAppSession(
+    phone: string,
+    now = Date.now()
+  ): Promise<boolean> {
+    let lastInboundAt: string | undefined;
+    let supabaseClient: ReturnType<typeof createSupabaseAdminClient> | null = null;
+    if (isSupabaseAdminConfigured()) {
+      supabaseClient = createSupabaseAdminClient()!;
+      const { data, error } = await supabaseClient
+        .from("whatsapp_customer_sessions")
+        .select("last_inbound_at")
+        .eq("phone", phone)
+        .maybeSingle();
+      if (error) throw new Error("WhatsApp customer session could not be loaded.");
+      lastInboundAt = data?.last_inbound_at
+        ? String(data.last_inbound_at)
+        : undefined;
+    } else {
+      const store = await ensureLocalStore();
+      lastInboundAt = store.whatsappSessions[phone];
+    }
+
+    if (!lastInboundAt) return false;
+    const timestamp = new Date(lastInboundAt).getTime();
+    const isActive =
+      Number.isFinite(timestamp) &&
+      timestamp <= now + 60_000 &&
+      now - timestamp < 24 * 60 * 60 * 1000;
+    if (!isActive) {
+      if (supabaseClient) {
+        const { error } = await supabaseClient
+          .from("whatsapp_customer_sessions")
+          .delete()
+          .eq("phone", phone);
+        if (error) throw new Error("Expired WhatsApp customer session could not be removed.");
+      } else {
+        await withLocalStoreMutation(async (store) => {
+          if (store.whatsappSessions[phone]) {
+            delete store.whatsappSessions[phone];
+            await saveLocalStore(store);
+          }
+        });
+      }
+    }
+    return isActive;
+  }
 
 export async function getOrderByCode(
   orderCode: string
@@ -1187,6 +1870,20 @@ export async function getOrderByCode(
   return (
     store.orders.find((o) => o.orderCode.toUpperCase() === normalized) ?? null
   );
+}
+
+export async function getOrderById(id: string): Promise<OrderRecord | null> {
+  if (isSupabaseAdminConfigured()) {
+    const supabase = createSupabaseAdminClient()!;
+    const { data } = await supabase
+      .from("orders")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+    return data ? mapOrderRow(data) : null;
+  }
+  const store = await ensureLocalStore();
+  return store.orders.find((order) => order.id === id) ?? null;
 }
 
 export async function getOrdersByPhone(phone: string): Promise<OrderRecord[]> {
@@ -1345,48 +2042,51 @@ export async function updateOrderAdmin(
     if (error) throw new Error(error.message);
     current = mapOrderRow(updated);
   } else {
-    const store = await ensureLocalStore();
-    const target = store.orders.find((o) => o.id === id);
-    if (!target) return null;
+    const updated = await withLocalStoreMutation(async (store) => {
+      const target = store.orders.find((o) => o.id === id);
+      if (!target) return null;
 
-    if (patch.status && patch.status !== target.status) {
-      target.status = patch.status;
-      target.statusHistory.push({
-        status: patch.status,
-        timestamp: now,
-        note: patch.note,
-      });
-      if (patch.status === "out_for_delivery" && !target.pickedUpAt) {
-        target.pickedUpAt = now;
+      if (patch.status && patch.status !== target.status) {
+        target.status = patch.status;
+        target.statusHistory.push({
+          status: patch.status,
+          timestamp: now,
+          note: patch.note,
+        });
+        if (patch.status === "out_for_delivery" && !target.pickedUpAt) {
+          target.pickedUpAt = now;
+        }
+        if (patch.status === "delivered") {
+          target.deliveredAt = now;
+        }
       }
-      if (patch.status === "delivered") {
-        target.deliveredAt = now;
+      if (patch.paymentStatus) target.paymentStatus = patch.paymentStatus;
+      if (patch.paymentReference !== undefined) {
+        target.paymentReference = patch.paymentReference;
       }
-    }
-    if (patch.paymentStatus) target.paymentStatus = patch.paymentStatus;
-    if (patch.paymentReference !== undefined) {
-      target.paymentReference = patch.paymentReference;
-    }
-    if (patch.razorpayPaymentId !== undefined) {
-      target.razorpayPaymentId = patch.razorpayPaymentId;
-    }
-    if (patch.razorpaySignatureVerified !== undefined) {
-      target.razorpaySignatureVerified = patch.razorpaySignatureVerified;
-    }
-    if (patch.paymentFailureReason !== undefined) {
-      target.paymentFailureReason = patch.paymentFailureReason;
-    }
-    if (assignedRider) {
-      target.assignedRiderId = assignedRider.id;
-      target.assignedRiderName = assignedRider.name;
-      target.assignedRiderPhone = assignedRider.phone;
-      if (!target.deliveryOtp && settings.requireDeliveryOtp) {
-        target.deliveryOtp = generateDeliveryOtp();
+      if (patch.razorpayPaymentId !== undefined) {
+        target.razorpayPaymentId = patch.razorpayPaymentId;
       }
-    }
-    target.updatedAt = now;
-    await saveLocalStore(store);
-    current = target;
+      if (patch.razorpaySignatureVerified !== undefined) {
+        target.razorpaySignatureVerified = patch.razorpaySignatureVerified;
+      }
+      if (patch.paymentFailureReason !== undefined) {
+        target.paymentFailureReason = patch.paymentFailureReason;
+      }
+      if (assignedRider) {
+        target.assignedRiderId = assignedRider.id;
+        target.assignedRiderName = assignedRider.name;
+        target.assignedRiderPhone = assignedRider.phone;
+        if (!target.deliveryOtp && settings.requireDeliveryOtp) {
+          target.deliveryOtp = generateDeliveryOtp();
+        }
+      }
+      target.updatedAt = now;
+      await saveLocalStore(store);
+      return target;
+    });
+    if (!updated) return null;
+    current = updated;
   }
 
   if (patch.status) {
@@ -1525,11 +2225,19 @@ export async function getRiderAssignedOrders(
       .from("orders")
       .select("*")
       .eq("assigned_rider_id", riderId)
+      .eq("order_type", "delivery")
       .order("created_at", { ascending: false });
-    return (data ?? []).map(mapOrderRow);
+    return (data ?? [])
+      .map(mapOrderRow)
+      .filter((o) => o.paymentMethod !== "razorpay_test" || o.paymentStatus === "paid");
   }
   const store = await ensureLocalStore();
-  return store.orders.filter((o) => o.assignedRiderId === riderId);
+  return store.orders.filter(
+    (o) =>
+      o.assignedRiderId === riderId &&
+      o.orderType === "delivery" &&
+      (o.paymentMethod !== "razorpay_test" || o.paymentStatus === "paid")
+  );
 }
 
 // Tables & QR Ordering
@@ -1575,7 +2283,9 @@ export async function upsertTable(table: {
   seats: number;
   isActive: boolean;
 }): Promise<RestaurantTable> {
-  const id = table.id || `tbl-${table.tableNumber}`;
+  const id = isSupabaseAdminConfigured()
+    ? ensureSupabaseUuid(table.id)
+    : table.id || `tbl-${table.tableNumber}`;
   const token = `FM-T${table.tableNumber}-${Math.random()
     .toString(36)
     .slice(2, 6)
@@ -1585,22 +2295,27 @@ export async function upsertTable(table: {
     const supabase = createSupabaseAdminClient()!;
     const { data: existing } = await supabase
       .from("restaurant_tables")
-      .select("token")
-      .eq("id", id)
+      .select("id, token")
+      .eq("table_number", table.tableNumber)
       .maybeSingle();
+    const resolvedId = existing?.id ? String(existing.id) : id;
     const finalToken = existing?.token ? String(existing.token) : token;
-    const { error } = await supabase.from("restaurant_tables").upsert({
-      id,
-      table_number: table.tableNumber,
-      label: table.label,
-      seats: table.seats,
-      token: finalToken,
-      is_active: table.isActive,
-    });
+    const { error } = await supabase.from("restaurant_tables").upsert(
+      {
+        id: resolvedId,
+        table_number: table.tableNumber,
+        label: table.label,
+        seats: table.seats,
+        token: finalToken,
+        is_active: table.isActive,
+      },
+      { onConflict: "table_number" }
+    );
     if (error) throw new Error(error.message);
-    return { ...table, id, token: finalToken };
+    return { ...table, id: resolvedId, token: finalToken };
   }
 
+  assertHostedPersistentStorage("table update");
   const store = await ensureLocalStore();
   const idx = store.tables.findIndex(
     (t) => t.id === id || t.tableNumber === table.tableNumber
@@ -2228,50 +2943,63 @@ export async function upsertMenuItem(
 
   if (isSupabaseAdminConfigured()) {
     const supabase = createSupabaseAdminClient()!;
-    const { data: cat } = await supabase
-      .from("menu_categories")
-      .select("id")
-      .eq("slug", item.categorySlug)
-      .maybeSingle();
+    const dbItemId = isUuid(item.id) ? item.id : undefined;
+    const [{ data: existingBySlug }, { data: cat }] = await Promise.all([
+      supabase
+        .from("menu_items")
+        .select("id")
+        .eq("slug", slug)
+        .maybeSingle(),
+      supabase
+        .from("menu_categories")
+        .select("id")
+        .eq("slug", item.categorySlug)
+        .maybeSingle(),
+    ]);
+    const resolvedId = dbItemId ?? (existingBySlug?.id ? String(existingBySlug.id) : crypto.randomUUID());
 
     const record: MenuItem = mergeMenuItemDefaults({
       ...item,
-      id,
+      id: resolvedId,
       categoryId: cat?.id ? String(cat.id) : "",
       slug,
       sortOrder: item.sortOrder ?? 99,
     });
 
-    const { error } = await supabase.from("menu_items").upsert({
-      id: record.id,
-      category_id: record.categoryId || null,
-      category_slug: record.categorySlug,
-      name: record.name,
-      slug: record.slug,
-      description: record.description,
-      price_inr: record.priceInr,
-      is_veg: record.isVeg,
-      is_available: record.isAvailable,
-      is_known_dish: record.isKnownDish,
-      is_verified: record.isVerified,
-      is_demo: record.isDemo,
-      image_url: record.imageUrl,
-      customization_options: record.customizationOptions,
-      mood_tags: record.moodTags,
-      spice_level: record.spiceLevel,
-      ingredients: record.ingredients,
-      allergens: record.allergens,
-      allergens_confirmed: record.allergensConfirmed,
-      builder_eligible: record.builderEligible,
-      builder_groups: record.builderGroups,
-      combo_role: record.comboRole,
-      sort_order: record.sortOrder,
-      updated_at: new Date().toISOString(),
-    });
+    const { error } = await supabase.from("menu_items").upsert(
+      {
+        id: record.id,
+        category_id: isUuid(record.categoryId) ? record.categoryId : null,
+        category_slug: record.categorySlug,
+        name: record.name,
+        slug: record.slug,
+        description: record.description,
+        price_inr: record.priceInr,
+        is_veg: record.isVeg,
+        is_available: record.isAvailable,
+        is_known_dish: record.isKnownDish,
+        is_verified: record.isVerified,
+        is_demo: record.isDemo,
+        image_url: record.imageUrl,
+        customization_options: record.customizationOptions,
+        mood_tags: record.moodTags,
+        spice_level: record.spiceLevel,
+        ingredients: record.ingredients,
+        allergens: record.allergens,
+        allergens_confirmed: record.allergensConfirmed,
+        builder_eligible: record.builderEligible,
+        builder_groups: record.builderGroups,
+        combo_role: record.comboRole,
+        sort_order: record.sortOrder,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "slug" }
+    );
     if (error) throw new Error(error.message);
     return record;
   }
 
+  assertHostedPersistentStorage("menu item update");
   const store = await ensureLocalStore();
   const cat = store.categories.find((c) => c.slug === item.categorySlug);
   const existingIndex = store.menuItems.findIndex((m) => m.id === id);
@@ -2317,12 +3045,20 @@ export async function upsertCategory(category: {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
-  const id = category.id || `cat-${slug}`;
+  const id = isSupabaseAdminConfigured()
+    ? ensureSupabaseUuid(category.id)
+    : category.id || `cat-${slug}`;
 
   if (isSupabaseAdminConfigured()) {
     const supabase = createSupabaseAdminClient()!;
+    const { data: existing } = await supabase
+      .from("menu_categories")
+      .select("id")
+      .eq("slug", slug)
+      .maybeSingle();
+    const resolvedId = existing?.id ? String(existing.id) : id;
     const record: MenuCategory = {
-      id,
+      id: resolvedId,
       name: category.name,
       slug,
       description: category.description ?? "",
@@ -2330,19 +3066,23 @@ export async function upsertCategory(category: {
       isActive: category.isActive ?? true,
       isConfirmed: category.isConfirmed ?? true,
     };
-    const { error } = await supabase.from("menu_categories").upsert({
-      id: record.id,
-      name: record.name,
-      slug: record.slug,
-      description: record.description,
-      sort_order: record.sortOrder,
-      is_active: record.isActive,
-      is_confirmed: record.isConfirmed,
-    });
+    const { error } = await supabase.from("menu_categories").upsert(
+      {
+        id: record.id,
+        name: record.name,
+        slug: record.slug,
+        description: record.description,
+        sort_order: record.sortOrder,
+        is_active: record.isActive,
+        is_confirmed: record.isConfirmed,
+      },
+      { onConflict: "slug" }
+    );
     if (error) throw new Error(error.message);
     return record;
   }
 
+  assertHostedPersistentStorage("category update");
   const store = await ensureLocalStore();
   const idx = store.categories.findIndex((c) => c.id === id || c.slug === slug);
   const record: MenuCategory = {

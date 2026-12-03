@@ -30,6 +30,10 @@ const globalForSecret = globalThis as unknown as {
   __foodMafiaEphemeralSecret?: string;
 };
 
+export function hasConfiguredAdminSessionSecret(): boolean {
+  return (process.env.ADMIN_SESSION_SECRET ?? "").trim().length >= 16;
+}
+
 export interface AdminIdentity {
   email: string;
   role: "owner" | "manager" | "kitchen";
@@ -49,15 +53,13 @@ export interface CustomerIdentity {
 }
 
 async function getSessionSecret(): Promise<string> {
-  if (
-    process.env.ADMIN_SESSION_SECRET &&
-    process.env.ADMIN_SESSION_SECRET.length >= 16
-  ) {
-    return process.env.ADMIN_SESSION_SECRET;
+  const configuredSecret = process.env.ADMIN_SESSION_SECRET?.trim();
+  if (configuredSecret && configuredSecret.length >= 16) {
+    return configuredSecret;
   }
   if (process.env.NODE_ENV === "production") {
     throw new Error(
-      "ADMIN_SESSION_SECRET environment variable must be configured in production."
+      "ADMIN_SESSION_SECRET must be configured with at least 16 non-whitespace characters in production."
     );
   }
   if (globalForSecret.__foodMafiaEphemeralSecret) {

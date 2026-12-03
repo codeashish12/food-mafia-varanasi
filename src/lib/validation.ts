@@ -29,6 +29,7 @@ export const orderRequestSchema = z
     deliveryAddress: z.string().trim().max(300).optional().default(""),
     deliveryZoneId: z.string().trim().optional().default(""),
     specialInstructions: z.string().trim().max(300).optional().default(""),
+    whatsappOptIn: z.boolean().default(false),
     couponCode: z.string().trim().max(40).optional().default(""),
     paymentMethod: z
       .enum([
@@ -298,6 +299,7 @@ export const settingsUpdateSchema = z.object({
   cateringEnabled: z.boolean().default(true),
   approvedCateringTypes: z.array(z.string()).default([]),
   whatsappCloudApiEnabled: z.boolean().default(false),
+  whatsappProvider: z.enum(["meta", "twilio"]).optional(),
   kitchenSoundEnabled: z.boolean().default(true),
   showDemoMenu: z.boolean(),
   promoBannerEnabled: z.boolean(),

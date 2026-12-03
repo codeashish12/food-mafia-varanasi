@@ -3,18 +3,24 @@ import { z } from "zod";
 import {
   getCateringEnquiryByCode,
   getOrderByCode,
+  getRestaurantSettings,
   recordPaymentTransaction,
   updateCateringEnquiry,
   updateOrderAdmin,
 } from "@/lib/data-store";
-import { grantBrowserOrderAccessCookie } from "@/lib/auth";
+import {
+  grantBrowserOrderAccessCookie,
+  hasConfiguredAdminSessionSecret,
+} from "@/lib/auth";
 import {
   getRazorpayErrorDetails,
+  getRazorpayRuntimeDiagnostics,
   getRazorpayTestClient,
   inrToPaise,
   verifyRazorpayCheckoutSignature,
 } from "@/lib/payments/razorpay";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { sendVerifiedOrderConfirmation } from "@/lib/integrations/whatsapp";
 
 const verifySchema = z.object({
   purpose: z.enum(["food_order", "catering_advance"]),
@@ -23,6 +29,25 @@ const verifySchema = z.object({
   razorpay_payment_id: z.string().trim().min(5),
   razorpay_signature: z.string().trim().min(10),
 });
+
+async function dispatchOrderConfirmation(
+  order: Parameters<typeof sendVerifiedOrderConfirmation>[0],
+  stage: string
+): Promise<void> {
+  try {
+    const settings = await getRestaurantSettings();
+    await sendVerifiedOrderConfirmation(order, settings);
+  } catch (notificationError) {
+    console.error("WhatsApp order confirmation could not be dispatched", {
+      orderCode: order.orderCode,
+      stage,
+      errorType:
+        notificationError instanceof Error
+          ? notificationError.name
+          : typeof notificationError,
+    });
+  }
+}
 
 export async function POST(req: NextRequest) {
   const ip = getClientIp(req.headers);
@@ -38,6 +63,12 @@ export async function POST(req: NextRequest) {
   try {
     rzpClient = getRazorpayTestClient();
   } catch (cfgErr) {
+    console.error("POST /api/payments/razorpay/verify configuration failed", {
+      stage: "razorpay_configuration",
+      requestId: req.headers.get("x-vercel-id"),
+      ...getRazorpayRuntimeDiagnostics(),
+      errorType: cfgErr instanceof Error ? cfgErr.name : typeof cfgErr,
+    });
     return NextResponse.json(
       {
         error:
@@ -67,6 +98,26 @@ export async function POST(req: NextRequest) {
       razorpay_signature,
     } = parsed.data;
 
+    if (
+      purpose === "food_order" &&
+      process.env.NODE_ENV === "production" &&
+      !hasConfiguredAdminSessionSecret()
+    ) {
+      console.error("POST /api/payments/razorpay/verify configuration failed", {
+        stage: "browser_order_access_preflight",
+        requestId: req.headers.get("x-vercel-id"),
+        ...getRazorpayRuntimeDiagnostics(),
+        errorType: "MissingAdminSessionSecret",
+      });
+      return NextResponse.json(
+        {
+          error:
+            "Order access is not configured on this deployment. Set ADMIN_SESSION_SECRET to at least 16 non-whitespace characters.",
+        },
+        { status: 503 }
+      );
+    }
+
     if (purpose === "catering_advance") {
       const enquiry = await getCateringEnquiryByCode(referenceCode);
       if (!enquiry) {
@@ -85,6 +136,15 @@ export async function POST(req: NextRequest) {
           alreadyVerified: true,
           enquiry,
         });
+      }
+      if (enquiry.advancePaymentStatus === "paid") {
+        return NextResponse.json(
+          {
+            error:
+              "Catering advance is already paid with a different payment. Contact the restaurant for assistance.",
+          },
+          { status: 409 }
+        );
       }
 
       const storedOrderId = enquiry.advanceRazorpayOrderId;
@@ -189,10 +249,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Order not found." }, { status: 404 });
     }
 
-    if (
-      order.paymentStatus === "paid" &&
-      order.razorpayPaymentId === razorpay_payment_id
-    ) {
+    if (order.paymentStatus === "paid") {
+      if (order.razorpayPaymentId !== razorpay_payment_id) {
+        return NextResponse.json(
+          {
+            error:
+              "Order is already paid with a different payment. Contact the restaurant for assistance.",
+          },
+          { status: 409 }
+        );
+      }
+      if (order.razorpaySignatureVerified) {
+        await dispatchOrderConfirmation(order, "already_verified_payment");
+      }
       await grantBrowserOrderAccessCookie(order.orderCode);
       return NextResponse.json({
         verified: true,
@@ -286,6 +355,9 @@ export async function POST(req: NextRequest) {
       paymentFailureReason: "",
       note: "Verified Razorpay Test Payment Captured",
     });
+    if (!updatedOrder) {
+      throw new Error("Verified payment could not be attached to its order.");
+    }
 
     await recordPaymentTransaction({
       purpose: "food_order",
@@ -300,6 +372,8 @@ export async function POST(req: NextRequest) {
       signatureVerified: true,
     });
 
+    await dispatchOrderConfirmation(updatedOrder, "verified_payment_notification");
+
     await grantBrowserOrderAccessCookie(order.orderCode);
 
     return NextResponse.json({
@@ -309,12 +383,13 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     const details = getRazorpayErrorDetails(err);
     console.error("POST /api/payments/razorpay/verify failed", {
+      requestId: req.headers.get("x-vercel-id"),
+      ...getRazorpayRuntimeDiagnostics(),
       errorType: err instanceof Error ? err.name : typeof err,
       providerStatusCode: details.statusCode ?? null,
       providerCode: details.code ?? null,
       providerDescription: details.description ?? null,
       providerReason: details.reason ?? null,
-      errorMessage: details.message ?? null,
     });
     return NextResponse.json(
       {
