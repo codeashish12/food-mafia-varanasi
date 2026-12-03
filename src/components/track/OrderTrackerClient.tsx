@@ -6,6 +6,7 @@ import { motion } from "framer-motion";
 import {
   CheckCircle2,
   Clock,
+  Download,
   FileText,
   Package,
   Phone,
@@ -14,17 +15,40 @@ import {
   Truck,
   Utensils,
 } from "lucide-react";
-import { OrderRecord, OrderStatus } from "@/types/restaurant";
-import { formatInr, ORDER_STAGE_LABELS } from "@/lib/utils";
+import { OrderRecord, OrderStatus, OrderType } from "@/types/restaurant";
+import { formatInr } from "@/lib/utils";
+import { getStageLabelForOrder } from "@/lib/order-workflow";
 
-const STAGES: { status: OrderStatus; label: string; icon: React.ElementType }[] = [
-  { status: "placed", label: "Order Placed", icon: Clock },
-  { status: "accepted", label: "Order Accepted", icon: CheckCircle2 },
-  { status: "preparing", label: "Preparing Your Food", icon: Utensils },
-  { status: "packed_ready", label: "Packed & Ready", icon: Package },
-  { status: "out_for_delivery", label: "Out for Delivery", icon: Truck },
-  { status: "delivered", label: "Delivered", icon: CheckCircle2 },
-];
+function getStagesForOrderType(
+  orderType?: OrderType
+): { status: OrderStatus; label: string; icon: React.ElementType }[] {
+  if (orderType === "takeaway") {
+    return [
+      { status: "placed", label: "Order Placed", icon: Clock },
+      { status: "accepted", label: "Order Accepted", icon: CheckCircle2 },
+      { status: "preparing", label: "Preparing Your Food", icon: Utensils },
+      { status: "packed_ready", label: "Ready for Pickup", icon: Package },
+      { status: "delivered", label: "Picked Up", icon: CheckCircle2 },
+    ];
+  }
+  if (orderType === "dine_in") {
+    return [
+      { status: "placed", label: "Order Placed", icon: Clock },
+      { status: "accepted", label: "Order Accepted", icon: CheckCircle2 },
+      { status: "preparing", label: "Preparing Your Food", icon: Utensils },
+      { status: "packed_ready", label: "Ready to Serve", icon: Package },
+      { status: "delivered", label: "Served", icon: CheckCircle2 },
+    ];
+  }
+  return [
+    { status: "placed", label: "Order Placed", icon: Clock },
+    { status: "accepted", label: "Order Accepted", icon: CheckCircle2 },
+    { status: "preparing", label: "Preparing Your Food", icon: Utensils },
+    { status: "packed_ready", label: "Packed & Ready", icon: Package },
+    { status: "out_for_delivery", label: "Out for Delivery", icon: Truck },
+    { status: "delivered", label: "Delivered", icon: CheckCircle2 },
+  ];
+}
 
 export function OrderTrackerClient({
   initialOrder,
@@ -50,7 +74,9 @@ export function OrderTrackerClient({
     try {
       const qs = new URLSearchParams({ code: code.trim() });
       if (phone?.trim()) qs.set("phone", phone.trim());
-      const res = await fetch(`/api/orders/track?${qs.toString()}`);
+      const res = await fetch(`/api/orders/track?${qs.toString()}`, {
+        cache: "no-store",
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Order not found");
       setOrder(data.order);
@@ -96,15 +122,22 @@ export function OrderTrackerClient({
     }
   };
 
-  // Live backend polling every 12s while tracking an active order
+  const activeOrderCode = order?.orderCode;
+  const activeOrderStatus = order?.status;
+
+  // Live backend polling every 5s + focus refresh while tracking an active order
   useEffect(() => {
-    if (!order || order.status === "delivered" || order.status === "cancelled") {
+    if (
+      !activeOrderCode ||
+      activeOrderStatus === "delivered" ||
+      activeOrderStatus === "cancelled"
+    ) {
       return;
     }
-    const interval = setInterval(() => {
-      const qs = new URLSearchParams({ code: order.orderCode });
+    const pollNow = () => {
+      const qs = new URLSearchParams({ code: activeOrderCode });
       if (phoneQuery.trim()) qs.set("phone", phoneQuery.trim());
-      fetch(`/api/orders/track?${qs.toString()}`)
+      fetch(`/api/orders/track?${qs.toString()}`, { cache: "no-store" })
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (data?.order) {
@@ -113,12 +146,23 @@ export function OrderTrackerClient({
           }
         })
         .catch(() => {});
-    }, 12_000);
-    return () => clearInterval(interval);
-  }, [order, phoneQuery]);
+    };
+    const interval = setInterval(pollNow, 5000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") pollNow();
+    };
+    window.addEventListener("focus", pollNow);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", pollNow);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [activeOrderCode, activeOrderStatus, phoneQuery]);
 
+  const stages = getStagesForOrderType(order?.orderType);
   const activeStageIndex = order
-    ? STAGES.findIndex((s) => s.status === order.status)
+    ? stages.findIndex((s) => s.status === order.status)
     : -1;
 
   return (
@@ -141,7 +185,7 @@ export function OrderTrackerClient({
             e.preventDefault();
             fetchByCode(query);
           }}
-          className="flex gap-2 border border-white/15 bg-charcoal p-4"
+          className="flex flex-col gap-2 border border-white/15 bg-charcoal p-4 sm:flex-row"
         >
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-cream/40" />
@@ -164,7 +208,7 @@ export function OrderTrackerClient({
 
         <form
           onSubmit={fetchByPhone}
-          className="flex gap-2 border border-white/15 bg-charcoal p-4"
+          className="flex flex-col gap-2 border border-white/15 bg-charcoal p-4 sm:flex-row"
         >
           <div className="relative flex-1">
             <Phone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-cream/40" />
@@ -214,7 +258,7 @@ export function OrderTrackerClient({
                     {o.orderCode}
                   </p>
                   <p className="text-xs text-cream/65">
-                    {ORDER_STAGE_LABELS[o.status]} • {formatInr(o.totalInr)}
+                    {getStageLabelForOrder(o.status, o.orderType)} • {formatInr(o.totalInr)}
                   </p>
                 </div>
                 <span className="text-[11px] font-bold text-flame uppercase">
@@ -282,6 +326,21 @@ export function OrderTrackerClient({
               >
                 <RefreshCw className="h-3.5 w-3.5" /> Refresh
               </button>
+              <a
+                href={
+                  phoneQuery.trim()
+                    ? `/api/orders/invoice?code=${encodeURIComponent(
+                        order.orderCode
+                      )}&phone=${encodeURIComponent(phoneQuery.trim())}`
+                    : `/api/orders/invoice?code=${encodeURIComponent(
+                        order.orderCode
+                      )}`
+                }
+                download
+                className="inline-flex items-center gap-1.5 border border-gold/40 bg-obsidian px-3.5 py-2 text-xs font-bold text-gold uppercase hover:bg-gold hover:text-obsidian"
+              >
+                <Download className="h-3.5 w-3.5" /> PDF
+              </a>
               <Link
                 href={
                   phoneQuery.trim()
@@ -314,8 +373,12 @@ export function OrderTrackerClient({
             </div>
           ) : (
             <div className="relative py-4">
-              <div className="grid gap-4 sm:grid-cols-6">
-                {STAGES.map((stage, idx) => {
+              <div
+                className={`grid gap-4 ${
+                  stages.length === 5 ? "sm:grid-cols-5" : "sm:grid-cols-6"
+                }`}
+              >
+                {stages.map((stage, idx) => {
                   const Icon = stage.icon;
                   const reached = idx <= activeStageIndex;
                   const current = idx === activeStageIndex;
@@ -406,9 +469,17 @@ export function OrderTrackerClient({
                       <p className="font-semibold">
                         {item.name} × {item.quantity}
                       </p>
+                      <p className="text-[11px] text-cream/55">
+                        {formatInr(item.unitPriceInr)} each
+                      </p>
                       {item.selectedOptions.length > 0 && (
-                        <p className="text-xs text-cream/55">
-                          {item.selectedOptions.map((o) => o.label).join(", ")}
+                        <p className="text-xs text-cream/65">
+                          + {item.selectedOptions.map((o) => o.label).join(", ")}
+                        </p>
+                      )}
+                      {item.specialInstructions && (
+                        <p className="text-[11px] italic text-cream/50">
+                          Note: {item.specialInstructions}
                         </p>
                       )}
                     </div>
@@ -430,25 +501,49 @@ export function OrderTrackerClient({
               </div>
               {order.discountInr > 0 && (
                 <div className="flex justify-between text-emerald-400">
-                  <span>Discount</span>
+                  <span>
+                    Discount{order.couponCode ? ` (${order.couponCode})` : ""}
+                  </span>
                   <span>-{formatInr(order.discountInr)}</span>
                 </div>
               )}
-              {order.taxInr > 0 && (
+              <div className="flex justify-between text-cream/75">
+                <span>Packaging Charges</span>
+                <span>{formatInr(0)}</span>
+              </div>
+              {(order.orderType === "delivery" || order.deliveryFeeInr > 0) && (
                 <div className="flex justify-between text-cream/75">
-                  <span>Taxes</span>
-                  <span>{formatInr(order.taxInr)}</span>
-                </div>
-              )}
-              {order.deliveryFeeInr > 0 && (
-                <div className="flex justify-between text-cream/75">
-                  <span>Delivery</span>
+                  <span>Delivery Charges</span>
                   <span>{formatInr(order.deliveryFeeInr)}</span>
                 </div>
               )}
+              <div className="flex justify-between text-cream/75">
+                <span>Taxes</span>
+                <span>{formatInr(order.taxInr)}</span>
+              </div>
               <div className="flex justify-between border-t border-white/10 pt-2 text-base font-bold">
-                <span>Total</span>
+                <span>Total Payable</span>
                 <span className="text-gold">{formatInr(order.totalInr)}</span>
+              </div>
+              <div className="flex justify-between text-xs font-semibold">
+                <span
+                  className={
+                    order.paymentStatus === "paid"
+                      ? "text-emerald-300"
+                      : "text-gold"
+                  }
+                >
+                  {order.paymentStatus === "paid" ? "Amount Paid" : "Balance Due"}
+                </span>
+                <span
+                  className={
+                    order.paymentStatus === "paid"
+                      ? "text-emerald-300"
+                      : "text-gold"
+                  }
+                >
+                  {formatInr(order.totalInr)}
+                </span>
               </div>
             </div>
           </div>

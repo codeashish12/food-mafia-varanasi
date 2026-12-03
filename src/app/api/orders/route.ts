@@ -10,6 +10,7 @@ import { computeServerOrderPricing } from "@/lib/pricing";
 import { generateDeliveryOtp, generateShortCode } from "@/lib/utils";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { resolveInitialPaymentState } from "@/lib/payments/provider";
+import { recordExplicitWhatsAppConsent } from "@/lib/integrations/whatsapp";
 
 export async function POST(req: NextRequest) {
   const ip = getClientIp(req.headers);
@@ -117,6 +118,10 @@ export async function POST(req: NextRequest) {
       status: "placed",
       paymentStatus: effectivePaymentStatus,
       paymentMethod,
+      whatsappOptIn: parsed.data.whatsappOptIn,
+      whatsappOptInAt: parsed.data.whatsappOptIn
+        ? new Date().toISOString()
+        : undefined,
       paymentMode: isTestOrder ? "test" : "offline",
       channel: isTestOrder
         ? "dev_test"
@@ -133,6 +138,9 @@ export async function POST(req: NextRequest) {
       idempotencyKey: parsed.data.idempotencyKey || undefined,
     });
 
+    if (order.whatsappOptIn) {
+      await recordExplicitWhatsAppConsent(order.customerPhone);
+    }
     await grantBrowserOrderAccessCookie(order.orderCode);
 
     return NextResponse.json(

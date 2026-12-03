@@ -107,5 +107,11 @@ export default async function InvoicePage({
     );
   }
 
-  return <InvoiceViewClient order={order} settings={settings} />;
+  return (
+    <InvoiceViewClient
+      order={order}
+      settings={settings}
+      phoneQuery={phone ?? ""}
+    />
+  );
 }

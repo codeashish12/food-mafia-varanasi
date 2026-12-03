@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   getCateringEnquiryByCode,
   getOrderByCode,
+  getRestaurantSettings,
   recordPaymentTransaction,
   updateCateringEnquiry,
   updateOrderAdmin,
@@ -19,6 +20,7 @@ import {
   verifyRazorpayCheckoutSignature,
 } from "@/lib/payments/razorpay";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { sendVerifiedOrderConfirmation } from "@/lib/integrations/whatsapp";
 
 const verifySchema = z.object({
   purpose: z.enum(["food_order", "catering_advance"]),
@@ -27,6 +29,25 @@ const verifySchema = z.object({
   razorpay_payment_id: z.string().trim().min(5),
   razorpay_signature: z.string().trim().min(10),
 });
+
+async function dispatchOrderConfirmation(
+  order: Parameters<typeof sendVerifiedOrderConfirmation>[0],
+  stage: string
+): Promise<void> {
+  try {
+    const settings = await getRestaurantSettings();
+    await sendVerifiedOrderConfirmation(order, settings);
+  } catch (notificationError) {
+    console.error("WhatsApp order confirmation could not be dispatched", {
+      orderCode: order.orderCode,
+      stage,
+      errorType:
+        notificationError instanceof Error
+          ? notificationError.name
+          : typeof notificationError,
+    });
+  }
+}
 
 export async function POST(req: NextRequest) {
   const ip = getClientIp(req.headers);
@@ -238,6 +259,9 @@ export async function POST(req: NextRequest) {
           { status: 409 }
         );
       }
+      if (order.razorpaySignatureVerified) {
+        await dispatchOrderConfirmation(order, "already_verified_payment");
+      }
       await grantBrowserOrderAccessCookie(order.orderCode);
       return NextResponse.json({
         verified: true,
@@ -331,6 +355,9 @@ export async function POST(req: NextRequest) {
       paymentFailureReason: "",
       note: "Verified Razorpay Test Payment Captured",
     });
+    if (!updatedOrder) {
+      throw new Error("Verified payment could not be attached to its order.");
+    }
 
     await recordPaymentTransaction({
       purpose: "food_order",
@@ -344,6 +371,8 @@ export async function POST(req: NextRequest) {
       paymentMode: "test",
       signatureVerified: true,
     });
+
+    await dispatchOrderConfirmation(updatedOrder, "verified_payment_notification");
 
     await grantBrowserOrderAccessCookie(order.orderCode);
 

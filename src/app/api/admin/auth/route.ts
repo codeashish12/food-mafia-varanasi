@@ -70,6 +70,25 @@ export async function POST(req: NextRequest) {
       });
 
       if (error || !data.user) {
+        const isStagingNonProd =
+          process.env.VERCEL_ENV !== "production" &&
+          (process.env.PAYMENT_MODE ?? "test").trim().toLowerCase() === "test";
+        if (
+          isStagingNonProd &&
+          process.env.ADMIN_BOOTSTRAP_EMAIL &&
+          process.env.ADMIN_BOOTSTRAP_PASSWORD
+        ) {
+          const verifiedBootstrap = await verifyLocalAdminCredentials(
+            email,
+            password
+          );
+          if (verifiedBootstrap) {
+            await createAdminSessionCookie(verifiedBootstrap);
+            return NextResponse.json({
+              identity: { ...verifiedBootstrap, provider: "local" },
+            });
+          }
+        }
         return NextResponse.json(
           { error: "Invalid email or password." },
           { status: 401 }
@@ -82,7 +101,7 @@ export async function POST(req: NextRequest) {
         .eq("id", data.user.id)
         .maybeSingle();
 
-      if (!profile || !["owner", "manager"].includes(profile.role)) {
+      if (!profile || !["owner", "manager", "kitchen"].includes(profile.role)) {
         await supabase.auth.signOut();
         return NextResponse.json(
           { error: "Your account does not have restaurant admin privileges." },

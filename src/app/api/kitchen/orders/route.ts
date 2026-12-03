@@ -3,9 +3,12 @@ import { z } from "zod";
 import { getAuthenticatedAdmin } from "@/lib/auth";
 import {
   getKitchenOrders,
+  getOrderById,
   getRestaurantSettings,
   updateOrderAdmin,
 } from "@/lib/data-store";
+import { sendOrderStatusNotification } from "@/lib/integrations/whatsapp";
+import { validateOrderTransition } from "@/lib/order-workflow";
 
 const kitchenPatchSchema = z.object({
   id: z.string().min(1),
@@ -46,12 +49,24 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    const orders = await getKitchenOrders();
-    const target = orders.find((o) => o.id === parsed.data.id);
-    if (!target) {
+    const target = await getOrderById(parsed.data.id);
+    if (!target || target.status === "cancelled") {
       return NextResponse.json(
         { error: "Active kitchen order not found." },
         { status: 404 }
+      );
+    }
+
+    const transition = validateOrderTransition({
+      order: target,
+      nextStatus: parsed.data.status,
+      actor: staff.role === "kitchen" ? "kitchen" : "admin",
+      staffRole: staff.role,
+    });
+    if (!transition.valid) {
+      return NextResponse.json(
+        { error: transition.reason },
+        { status: transition.statusCode }
       );
     }
 
@@ -61,6 +76,21 @@ export async function PATCH(req: NextRequest) {
     });
     if (!updated) {
       return NextResponse.json({ error: "Order not found." }, { status: 404 });
+    }
+    if (target.status !== updated.status) {
+      try {
+        const settings = await getRestaurantSettings();
+        await sendOrderStatusNotification(updated, settings, updated.status);
+      } catch (notificationError) {
+        console.error("WhatsApp status notification could not be dispatched", {
+          orderCode: updated.orderCode,
+          stage: "kitchen_status_notification",
+          errorType:
+            notificationError instanceof Error
+              ? notificationError.name
+              : typeof notificationError,
+        });
+      }
     }
     return NextResponse.json({ ok: true, status: updated.status });
   } catch (err) {

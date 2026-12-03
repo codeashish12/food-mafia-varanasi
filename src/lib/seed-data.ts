@@ -702,6 +702,9 @@ export const INITIAL_SEED_DATA: StoreSnapshot = {
   cateringEnquiries: [],
   customers: [],
   eventLogs: [],
+  whatsappMessageLogs: [],
+  whatsappOptOuts: [],
+  whatsappSessions: {},
   paymentTransactions: [],
   mediaAssets: [
     {

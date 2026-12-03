@@ -25,6 +25,7 @@ import { orderRequestSchema } from "@/lib/validation";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { generateDeliveryOtp, generateShortCode } from "@/lib/utils";
 import { normalizePhone10 } from "@/lib/order-privacy";
+import { recordExplicitWhatsAppConsent } from "@/lib/integrations/whatsapp";
 
 const cateringAdvanceOrderSchema = z.object({
   purpose: z.literal("catering_advance"),
@@ -299,6 +300,10 @@ export async function POST(req: NextRequest) {
       status: "placed",
       paymentStatus: "pending",
       paymentMethod: "razorpay_test",
+      whatsappOptIn: parsed.data.whatsappOptIn,
+      whatsappOptInAt: parsed.data.whatsappOptIn
+        ? new Date().toISOString()
+        : undefined,
       razorpayOrderId: rzpOrder.id,
       razorpaySignatureVerified: false,
       paymentMode: "test",
@@ -312,6 +317,10 @@ export async function POST(req: NextRequest) {
       isTestOrder: true,
       idempotencyKey: parsed.data.idempotencyKey || undefined,
     });
+
+    if (order.whatsappOptIn) {
+      await recordExplicitWhatsAppConsent(order.customerPhone);
+    }
 
     failureStage = "browser_order_access";
     await grantBrowserOrderAccessCookie(order.orderCode);

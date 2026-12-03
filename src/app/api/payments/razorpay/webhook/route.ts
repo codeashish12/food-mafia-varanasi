@@ -4,11 +4,13 @@ import {
   getCateringByRazorpayPaymentId,
   getOrderByRazorpayOrderId,
   getOrderByRazorpayPaymentId,
+  getRestaurantSettings,
   hasProcessedWebhookEvent,
   recordPaymentTransaction,
   updateCateringEnquiry,
   updateOrderAdmin,
 } from "@/lib/data-store";
+import { sendVerifiedOrderConfirmation } from "@/lib/integrations/whatsapp";
 import {
   getRazorpayTestConfig,
   inrToPaise,
@@ -46,6 +48,24 @@ interface WebhookPayload {
       };
     };
   };
+}
+
+async function dispatchOrderConfirmation(
+  order: Parameters<typeof sendVerifiedOrderConfirmation>[0]
+): Promise<void> {
+  try {
+    const settings = await getRestaurantSettings();
+    await sendVerifiedOrderConfirmation(order, settings);
+  } catch (notificationError) {
+    console.error("WhatsApp order confirmation could not be dispatched", {
+      orderCode: order.orderCode,
+      stage: "razorpay_webhook_payment_captured",
+      errorType:
+        notificationError instanceof Error
+          ? notificationError.name
+          : typeof notificationError,
+    });
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -133,15 +153,16 @@ export async function POST(req: NextRequest) {
       currency === "INR" &&
       amountPaise === expectedPaise
     ) {
+      let confirmedOrder = foodOrder;
       if (foodOrder.paymentStatus !== "paid") {
-        await updateOrderAdmin(foodOrder.id, {
+        confirmedOrder = await updateOrderAdmin(foodOrder.id, {
           paymentStatus: "paid",
           paymentReference: razorpayPaymentId || foodOrder.paymentReference,
           razorpayPaymentId: razorpayPaymentId || foodOrder.razorpayPaymentId,
           razorpaySignatureVerified: true,
           paymentFailureReason: "",
           note: `Confirmed via Razorpay Webhook (${eventType})`,
-        });
+        }) ?? foodOrder;
       }
       await recordPaymentTransaction({
         purpose: "food_order",
@@ -156,6 +177,12 @@ export async function POST(req: NextRequest) {
         paymentMode: "test",
         signatureVerified: true,
       });
+      if (
+        confirmedOrder.paymentStatus === "paid" &&
+        confirmedOrder.razorpaySignatureVerified
+      ) {
+        await dispatchOrderConfirmation(confirmedOrder);
+      }
     } else if (eventType === "payment.failed") {
       if (foodOrder.paymentStatus !== "paid") {
         await updateOrderAdmin(foodOrder.id, {

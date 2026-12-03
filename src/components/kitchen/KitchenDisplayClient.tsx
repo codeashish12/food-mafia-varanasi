@@ -57,7 +57,7 @@ export function KitchenDisplayClient({
   const { pushToast } = useToast();
 
   const refresh = useCallback(async () => {
-    const res = await fetch("/api/kitchen/orders");
+    const res = await fetch("/api/kitchen/orders", { cache: "no-store" });
     if (!res.ok) return;
     const data = await res.json();
     const nextOrders: KitchenOrderView[] = data.orders ?? [];
@@ -89,10 +89,18 @@ export function KitchenDisplayClient({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id, status }),
     });
-    if (res.ok) {
-      pushToast({ type: "success", title: `Ticket updated: ${status}` });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      pushToast({
+        type: "error",
+        title: "Ticket Update Rejected",
+        description: data.error || "Invalid kitchen status transition.",
+      });
       await refresh();
+      return;
     }
+    pushToast({ type: "success", title: `Ticket updated: ${status}` });
+    await refresh();
   };
 
   const visibleOrders = showTestTickets
@@ -303,30 +311,39 @@ export function KitchenDisplayClient({
                   </div>
 
                   {view === "active" && (
-                    <div className="mt-5 grid grid-cols-3 gap-2 border-t border-white/10 pt-4">
-                      <button
-                        type="button"
-                        onClick={() => updateStage(ticket.id, "accepted")}
-                        disabled={ticket.status !== "placed"}
-                        className="flex items-center justify-center gap-1 border border-white/20 bg-obsidian py-2.5 text-[10px] font-bold uppercase hover:border-gold disabled:opacity-40"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" /> Accept
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => updateStage(ticket.id, "preparing")}
-                        disabled={ticket.status === "preparing"}
-                        className="flex items-center justify-center gap-1 border border-flame/40 bg-flame/15 py-2.5 text-[10px] font-bold text-flame uppercase hover:bg-flame hover:text-obsidian disabled:opacity-40"
-                      >
-                        <Flame className="h-3.5 w-3.5" /> Cook
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => updateStage(ticket.id, "packed_ready")}
-                        className="flex items-center justify-center gap-1 bg-emerald-600 py-2.5 text-[10px] font-bold text-white uppercase hover:bg-emerald-500"
-                      >
-                        <PackageCheck className="h-3.5 w-3.5" /> Ready
-                      </button>
+                    <div className="mt-5 space-y-2 border-t border-white/10 pt-4">
+                      {ticket.status === "placed" && role === "kitchen" && (
+                        <p className="border border-gold/30 bg-obsidian px-2.5 py-1.5 text-center text-[10px] font-bold text-gold uppercase">
+                          Awaiting Admin Acceptance Before Cooking
+                        </p>
+                      )}
+                      <div className="grid grid-cols-3 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => updateStage(ticket.id, "accepted")}
+                          disabled={role === "kitchen" || ticket.status !== "placed"}
+                          className="flex items-center justify-center gap-1 border border-white/20 bg-obsidian py-2.5 text-[10px] font-bold uppercase hover:border-gold disabled:cursor-not-allowed disabled:opacity-35"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Accept
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateStage(ticket.id, "preparing")}
+                          disabled={ticket.status !== "accepted"}
+                          className="flex items-center justify-center gap-1 border border-flame/40 bg-flame/15 py-2.5 text-[10px] font-bold text-flame uppercase hover:bg-flame hover:text-obsidian disabled:cursor-not-allowed disabled:opacity-35"
+                        >
+                          <Flame className="h-3.5 w-3.5" /> Cook
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateStage(ticket.id, "packed_ready")}
+                          disabled={ticket.status !== "preparing"}
+                          className="flex items-center justify-center gap-1 bg-emerald-600 py-2.5 text-[10px] font-bold text-white uppercase hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-35"
+                        >
+                          <PackageCheck className="h-3.5 w-3.5" />{" "}
+                          {ticket.orderType === "takeaway" ? "Pickup Ready" : "Ready"}
+                        </button>
+                      </div>
                     </div>
                   )}
                 </article>

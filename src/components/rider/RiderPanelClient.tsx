@@ -32,7 +32,7 @@ export function RiderPanelClient({
   const { pushToast } = useToast();
 
   const fetchOrders = useCallback(async () => {
-    const res = await fetch("/api/rider/orders");
+    const res = await fetch("/api/rider/orders", { cache: "no-store" });
     if (res.ok) {
       const data = await res.json();
       setOrders(data.orders ?? []);
@@ -41,7 +41,15 @@ export function RiderPanelClient({
   }, []);
 
   useEffect(() => {
-    if (rider) fetchOrders();
+    if (!rider) return;
+    fetchOrders();
+    const poll = setInterval(fetchOrders, 8000);
+    const onFocus = () => fetchOrders();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearInterval(poll);
+      window.removeEventListener("focus", onFocus);
+    };
   }, [rider, fetchOrders]);
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -284,14 +292,18 @@ export function RiderPanelClient({
                 </div>
 
                 <div className="flex flex-wrap items-end justify-between gap-3">
-                  {order.status !== "out_for_delivery" ? (
+                  {order.status === "packed_ready" ? (
                     <button
                       type="button"
                       onClick={() => handleUpdate(order, "pickup")}
-                      className="bg-flame px-5 py-3 text-xs font-bold tracking-wider text-obsidian uppercase"
+                      className="bg-flame px-5 py-3 text-xs font-bold tracking-wider text-obsidian uppercase hover:bg-gold"
                     >
                       Confirm Pickup (Out for Delivery)
                     </button>
+                  ) : order.status !== "out_for_delivery" ? (
+                    <span className="border border-gold/35 bg-obsidian px-4 py-2.5 text-[11px] font-bold text-gold uppercase">
+                      Waiting for Kitchen to Pack ({ORDER_STAGE_LABELS[order.status]})
+                    </span>
                   ) : (
                     <div className="flex flex-wrap items-center gap-3">
                       {requireOtp && order.deliveryOtp && (
@@ -306,7 +318,7 @@ export function RiderPanelClient({
                             }))
                           }
                           placeholder="Customer 4-digit OTP"
-                          className="w-44 border border-white/20 bg-obsidian px-3 py-2.5 text-xs text-cream focus:border-flame focus:outline-none"
+                          className="w-full border border-white/20 bg-obsidian px-3 py-2.5 text-xs text-cream focus:border-flame focus:outline-none sm:w-44"
                         />
                       )}
                       {order.paymentMethod === "cod" &&

@@ -182,6 +182,7 @@ export interface RestaurantSettings {
   cateringEnabled: boolean;
   approvedCateringTypes: string[];
   whatsappCloudApiEnabled: boolean;
+  whatsappProvider?: "meta" | "twilio";
   kitchenSoundEnabled: boolean;
   showDemoMenu: boolean;
   promoBannerEnabled: boolean;
@@ -290,6 +291,8 @@ export interface OrderRecord {
   razorpaySignatureVerified?: boolean;
   paymentMode?: "offline" | "test";
   paymentFailureReason?: string;
+  whatsappOptIn: boolean;
+  whatsappOptInAt?: string;
   channel:
     | "web_request"
     | "whatsapp_handoff"
@@ -471,6 +474,45 @@ export interface EventLogRecord {
   createdAt: string;
 }
 
+export type WhatsAppNotificationType =
+  | "order_confirmation"
+  | "test_message"
+  | "order_accepted"
+  | "order_preparing"
+  | "order_packed"
+  | "order_takeaway_ready"
+  | "order_out_for_delivery"
+  | "order_delivered"
+  | "order_cancelled";
+
+export type WhatsAppMessageStatus =
+  | "queued"
+  | "sent"
+  | "delivered"
+  | "read"
+  | "failed"
+  | "skipped";
+
+export interface WhatsAppMessageLogRecord {
+  id: string;
+  orderCode: string;
+  eventType: WhatsAppNotificationType;
+  provider: "meta" | "twilio";
+  environment: "test" | "production";
+  dedupeKey: string;
+  recipientPhone?: string;
+  templateName?: string;
+  providerMessageId?: string;
+  status: WhatsAppMessageStatus;
+  retryable: boolean;
+  retryCount: number;
+  failureReason?: string;
+  createdAt: string;
+  updatedAt: string;
+  deliveredAt?: string;
+  readAt?: string;
+}
+
 export interface PaymentTransactionRecord {
   id: string;
   purpose: "food_order" | "catering_advance";
@@ -504,6 +546,9 @@ export interface StoreSnapshot {
   cateringEnquiries: CateringEnquiry[];
   customers: CustomerAccount[];
   eventLogs: EventLogRecord[];
+  whatsappMessageLogs: WhatsAppMessageLogRecord[];
+  whatsappOptOuts: string[];
+  whatsappSessions: Record<string, string>;
   mediaAssets: MediaAssetRecord[];
   menuImportQueue: SwiggyImportCandidate[];
   localAdmin?: {

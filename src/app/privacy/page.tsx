@@ -35,15 +35,28 @@ export default function PrivacyPage() {
             2. How We Use Your Details
           </h2>
           <p className="mt-2">
-            Your contact information is used exclusively by Food Mafia staff to
-            confirm order availability, coordinate takeaway or no-contact
-            delivery, review table reservation requests, and respond to guest
-            feedback. We do not sell or rent customer details to third parties.
+            Food Mafia staff use your contact details to fulfill orders and
+            respond to requests. We do not sell or rent customer details.
           </p>
         </section>
         <section>
           <h2 className="font-display text-2xl font-bold uppercase text-cream">
-            3. Local Storage
+            3. Optional WhatsApp Updates
+          </h2>
+          <p className="mt-2">
+            If you choose the optional WhatsApp consent checkbox at checkout,
+            Food Mafia may send transactional order, payment, delivery, and
+            invoice updates using the configured WhatsApp provider (Meta
+            WhatsApp Business or Twilio). These updates are not marketing. You
+            can withdraw consent by replying STOP or UNSUBSCRIBE; future
+            notifications will be suppressed. The selected provider processes
+            the phone number, message content, and invoice document to deliver
+            these updates under its own privacy terms.
+          </p>
+        </section>
+        <section>
+          <h2 className="font-display text-2xl font-bold uppercase text-cream">
+            4. Local Storage
           </h2>
           <p className="mt-2">
             Your browser stores your active food cart locally so items remain
@@ -53,7 +66,7 @@ export default function PrivacyPage() {
         </section>
         <section>
           <h2 className="font-display text-2xl font-bold uppercase text-cream">
-            4. Contact for Privacy Inquiries
+            5. Contact for Privacy Inquiries
           </h2>
           <p className="mt-2">
             Food Mafia (A Unit Of Pihu Foods), Vidyapeeth Rd, Chhittupura,
